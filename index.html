@@ -5281,6 +5281,53 @@ else if (!document.getElementById("editor-modal").classList.contains("hidden")) 
       }
     });
   };
+</script><script>
+  // === 1-TAP PARTICIPANT SLOT STATUS BUTTONS ===
+  function setParticipantStatus(id, status) {
+    const list = state.data.participants || [];
+    const target = list.find((p) => p.id === id);
+    if (!target) return;
+
+    if (status === "on_stage") {
+      putParticipantOnStage(id);
+      return;
+    }
+
+    if (status === "up_next") {
+      // Keep only one "Up Next" per competition
+      const evLower = String(target.event || "").toLowerCase();
+      list.forEach((p) => {
+        if (p.id !== id && String(p.event || "").toLowerCase() === evLower && p.status === "up_next") {
+          p.status = "waiting";
+        }
+      });
+    }
+
+    target.status = status; // "up_next" | "waiting" | "done"
+    persistData();
+    if (!document.getElementById("editor-modal").classList.contains("hidden")) {
+      renderEditorDashboard();
+    }
+    renderActiveTab();
+    showToast(`#${target.slot} ${target.name} → ${status.replace("_", " ").toUpperCase()}`, "success");
+  }
+
+  const _origRenderEditorParticipants = renderEditorParticipants;
+  renderEditorParticipants = function () {
+    let html = _origRenderEditorParticipants();
+    (state.data.participants || []).forEach((p) => {
+      const st = p.status || "waiting";
+      const quickBtns = `
+        <button type="button" onclick="setParticipantStatus('${p.id}','up_next')" class="px-2 py-1 rounded-lg text-[10px] font-extrabold ${st === "up_next" ? "bg-amber-500 text-black" : "bg-amber-500/15 text-amber-500"}">Up Next</button>
+        <button type="button" onclick="setParticipantStatus('${p.id}','waiting')" class="px-2 py-1 rounded-lg text-[10px] font-bold ${st === "waiting" ? "bg-slate-600 text-white" : "surface-card text-muted"}">Waiting</button>
+        <button type="button" onclick="setParticipantStatus('${p.id}','done')" class="px-2 py-1 rounded-lg text-[10px] font-extrabold ${st === "done" ? "bg-emerald-600 text-white" : "bg-emerald-500/15 text-emerald-500"}">Done</button>`;
+      html = html.replace(
+        `<button type="button" onclick="editEditorParticipant('${p.id}')"`,
+        `${quickBtns}<button type="button" onclick="editEditorParticipant('${p.id}')"`
+      );
+    });
+    return html;
+  };
 </script>
 </body>
 </html>
