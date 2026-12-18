@@ -5544,6 +5544,152 @@ else if (!document.getElementById("editor-modal").classList.contains("hidden")) 
       }
     }
   };
+</script><script>
+  // === SEGREGATED WINNERS (CATEGORY FIRST -> NAME NEXT) PATCH ===
+  state.adminWinComp = state.adminWinComp || "ALL";
+  state.publicWinComp = state.publicWinComp || "ALL";
+
+  function setAdminWinComp(comp) {
+    state.adminWinComp = comp;
+    renderEditorDashboard();
+  }
+
+  function setPublicWinComp(comp) {
+    state.publicWinComp = comp;
+    renderActiveTab();
+  }
+
+  const _winPosMeta = {
+    "1st":     { label: "🥇 1st Place",       cls: "bg-amber-400 text-black" },
+    "2nd":     { label: "🥈 2nd Place",       cls: "bg-slate-300 text-black" },
+    "3rd":     { label: "🥉 3rd Place",       cls: "bg-orange-400 text-black" },
+    "special": { label: "⭐ Special Mention", cls: "bg-violet-500 text-white" }
+  };
+
+  // 1) Admin -> Winners: competition filter pills + Category first -> Name next
+  const _origRenderEdWin = renderEditorWinners;
+  renderEditorWinners = function () {
+    let html = _origRenderEdWin();
+    const list = state.data.winners || [];
+    const baseComps = ["Traditional Day", "Debate", "Singing", "Dance", "Drama", "Fashion Show", "Best Student"];
+    const extra = [...new Set(list.map((w) => w.event).filter((e) => e && !baseComps.includes(e)))];
+    const allComps = [...baseComps, ...extra];
+
+    const pills = [
+      { id: "ALL", label: `All (${list.length})` },
+      ...allComps.map((c) => {
+        const cnt = list.filter((w) => String(w.event || "").toLowerCase() === c.toLowerCase()).length;
+        return { id: c, label: `${c} (${cnt})` };
+      })
+    ].map((c) => {
+      const active = state.adminWinComp === c.id;
+      return `<button type="button" onclick="setAdminWinComp('${escHtml(c.id).replace(/'/g, "\\'")}')"
+        class="px-2.5 py-1.5 rounded-xl text-[11px] font-extrabold whitespace-nowrap transition ${active ? "bg-amber-500 text-black shadow" : "surface-elevated text-muted hover:text-white"}">${escHtml(c.label)}</button>`;
+    }).join("");
+
+    // Inject filter pills right above the grouped competition cards
+    html = html.replace(
+      '<!-- Competition-Wise Winner Lists -->',
+      `<div class="flex flex-wrap items-center gap-1.5">${pills}</div><!-- Competition-Wise Winner Lists -->`
+    );
+
+    // Format each Admin winner row: Category/Place badge first, Winner Name right next
+    list.forEach((w) => {
+      const m = _winPosMeta[w.position] || _winPosMeta.special;
+      const medal = w.position === "1st" ? "🥇" : w.position === "2nd" ? "🥈" : w.position === "3rd" ? "🥉" : "⭐";
+      const oldTitle = `<p class="text-xs font-extrabold truncate">${medal} ${escHtml(w.name)}</p>`;
+      const newTitle = `
+        <div class="flex items-center gap-1.5 flex-wrap">
+          <span class="px-2 py-0.5 rounded-md text-[10px] font-black ${m.cls}">${m.label}</span>
+          <span class="px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-violet-500/15 text-violet-300">${escHtml(w.event || "Event")}</span>
+        </div>
+        <p class="text-sm font-black mt-1 truncate">${escHtml(w.name)}</p>`;
+      html = html.replace(oldTitle, newTitle);
+    });
+
+    return html;
+  };
+
+  // Hide non-matching competition cards in Admin -> Winners when a filter pill is active
+  const _origDashForWinFilter = renderEditorDashboard;
+  renderEditorDashboard = function () {
+    _origDashForWinFilter();
+    if (state.editorTab === "winners" && state.adminWinComp !== "ALL") {
+      const body = document.getElementById("editor-body");
+      if (!body) return;
+      body.querySelectorAll("div.rounded-2xl.surface-elevated.overflow-hidden").forEach((card) => {
+        const titleEl = card.querySelector("span.text-xs.font-black");
+        if (titleEl && titleEl.textContent.trim().toLowerCase() !== state.adminWinComp.toLowerCase()) {
+          card.classList.add("hidden");
+        }
+      });
+    }
+  };
+
+  // 2) Public Lineup -> Winners tab: competition filter pills + Category first -> Name next
+  renderWinnersView = function () {
+    const all = typeof getPublishedWinners === "function" ? getPublishedWinners() : (state.data.winners || []);
+    const posOrder = { "1st": 1, "2nd": 2, "3rd": 3, "special": 4 };
+
+    if (!all.length) {
+      return `
+        <div class="p-8 rounded-3xl surface-card text-center space-y-3">
+          <div class="w-14 h-14 mx-auto rounded-2xl bg-amber-500/15 text-amber-500 flex items-center justify-center text-2xl">🏆</div>
+          <h3 class="text-sm font-extrabold">UMANG 2026 Winners Podium</h3>
+          <p class="text-xs text-muted max-w-xs mx-auto leading-relaxed">${t("winners_empty")}</p>
+        </div>`;
+    }
+
+    const comps = [...new Set(all.map((w) => w.event || "Other"))];
+    const filtered = state.publicWinComp === "ALL"
+      ? all
+      : all.filter((w) => String(w.event || "Other").toLowerCase() === state.publicWinComp.toLowerCase());
+
+    const pills = [
+      { id: "ALL", label: `All (${all.length})` },
+      ...comps.map((c) => ({ id: c, label: c }))
+    ].map((c) => {
+      const active = state.publicWinComp === c.id;
+      return `<button type="button" onclick="setPublicWinComp('${escHtml(c.id).replace(/'/g, "\\'")}')"
+        class="px-3 py-1.5 rounded-xl text-xs font-extrabold whitespace-nowrap transition ${active ? "bg-amber-400 text-black shadow" : "surface-card text-muted hover:text-white"}">${escHtml(c.label)}</button>`;
+    }).join("");
+
+    const grouped = {};
+    filtered.forEach((w) => {
+      const k = w.event || "Other";
+      if (!grouped[k]) grouped[k] = [];
+      grouped[k].push(w);
+    });
+
+    return `
+      <div class="space-y-4">
+        <div class="flex flex-wrap items-center gap-1.5">${pills}</div>
+        ${Object.entries(grouped).map(([evName, items]) => {
+          const sorted = [...items].sort((a, b) => (posOrder[a.position] || 9) - (posOrder[b.position] || 9));
+          return `
+            <section class="rounded-3xl surface-card overflow-hidden">
+              <div class="px-4 py-3 bg-gradient-to-r from-amber-500/20 via-violet-500/15 to-transparent border-b border-white/10 flex items-center justify-between">
+                <h3 class="font-black text-base text-amber-400">🏆 ${escHtml(evName)}</h3>
+                <span class="text-[11px] font-bold text-muted">${sorted.length} winner${sorted.length > 1 ? "s" : ""}</span>
+              </div>
+              <div class="p-4 space-y-2.5">
+                ${sorted.map((w) => {
+                  const m = _winPosMeta[w.position] || _winPosMeta.special;
+                  return `
+                    <div class="p-3.5 rounded-2xl surface-elevated space-y-1">
+                      <div class="flex items-center justify-between gap-2 flex-wrap">
+                        <span class="px-2.5 py-0.5 rounded-lg text-[11px] font-black ${m.cls}">${m.label}</span>
+                        ${w.note ? `<span class="text-[11px] font-bold text-amber-400">${escHtml(w.note)}</span>` : ""}
+                      </div>
+                      <p class="text-base font-black leading-snug">${escHtml(w.name)}</p>
+                      ${(w.department || w.act) ? `<p class="text-xs text-muted">${escHtml(w.department || "")}${w.department && w.act ? " • " : ""}${escHtml(w.act || "")}</p>` : ""}
+                    </div>`;
+                }).join("")}
+              </div>
+            </section>`;
+        }).join("")}
+      </div>`;
+  };
 </script>
 </body>
 </html>
