@@ -5125,16 +5125,56 @@ else if (!document.getElementById("editor-modal").classList.contains("hidden")) 
 });
 });
 </script><script>
-  // === SINGLE-LIVE + CONCLUDED EVENT PATCH ===
+  // === SINGLE ON-STAGE + SINGLE LIVE + CONCLUDED EVENT PATCH ===
+  function clearAllOtherOnStage(keepId) {
+    (state.data.participants || []).forEach((p) => {
+      if (p.id !== keepId && p.status === "on_stage") p.status = "done";
+    });
+  }
+
+  // 1) Putting ANY participant On Stage clears ALL other On Stage participants across every competition
+  const _origPutOnStage = putParticipantOnStage;
+  putParticipantOnStage = function (id) {
+    clearAllOtherOnStage(id);
+    _origPutOnStage(id);
+    const target = (state.data.participants || []).find((p) => p.id === id);
+    if (target) {
+      const evLower = String(target.event || "").toLowerCase();
+      (state.data.events || []).forEach((e) => {
+        if ((e.category || "").toLowerCase() === evLower) e.status = "live";
+        else if (e.status === "live") e.status = "concluded";
+      });
+      persistData();
+    }
+  };
+
+  // 2) Saving a participant as "on_stage" from the Admin form also clears all other On Stage participants
+  const _origSaveParticipant = saveEditorParticipant;
+  saveEditorParticipant = function () {
+    const statusEl = document.getElementById("ed-pt-status");
+    const editId = document.getElementById("ed-pt-id") ? document.getElementById("ed-pt-id").value : "";
+    if (statusEl && statusEl.value === "on_stage") {
+      clearAllOtherOnStage(editId || "__new__");
+    }
+    _origSaveParticipant();
+  };
+
+  // 3) Single Live Event + Concluded status controls in Admin -> Schedule
   function setEventStatus(id, status) {
     const events = state.data.events || [];
     const target = events.find((e) => e.id === id);
     if (!target) return;
 
     if (status === "live") {
-      // Automatically mark any previously live event as concluded so only ONE event is live
       events.forEach((e) => {
         if (e.id !== id && e.status === "live") e.status = "concluded";
+      });
+      // Clear any leftover ON STAGE participant from a different competition
+      const catLower = String(target.category || "").toLowerCase();
+      (state.data.participants || []).forEach((p) => {
+        if (p.status === "on_stage" && String(p.event || "").toLowerCase() !== catLower) {
+          p.status = "done";
+        }
       });
       target.status = "live";
       state.data.nowLive = {
@@ -5148,9 +5188,17 @@ else if (!document.getElementById("editor-modal").classList.contains("hidden")) 
       };
       state.ledCompetition = "AUTO";
     } else {
-      target.status = status; // "concluded" or "upcoming"
-      if (status === "concluded" && state.data.nowLive && state.data.nowLive.title === target.name) {
-        state.data.nowLive.active = false;
+      target.status = status;
+      if (status === "concluded") {
+        const catLower = String(target.category || "").toLowerCase();
+        (state.data.participants || []).forEach((p) => {
+          if (p.status === "on_stage" && String(p.event || "").toLowerCase() === catLower) {
+            p.status = "done";
+          }
+        });
+        if (state.data.nowLive && state.data.nowLive.title === target.name) {
+          state.data.nowLive.active = false;
+        }
       }
     }
 
@@ -5169,23 +5217,29 @@ else if (!document.getElementById("editor-modal").classList.contains("hidden")) 
     );
   }
 
-  // Sync single-live rule when using Admin -> Live Controls too
+  // 4) Sync single-live + single-on-stage when using Admin -> Live Controls
   const _origSaveEditorNowLive = saveEditorNowLive;
   saveEditorNowLive = function () {
     _origSaveEditorNowLive();
     const nl = state.data.nowLive || {};
+    const catLower = String(nl.category || "").toLowerCase();
     (state.data.events || []).forEach((e) => {
       const isMatch = nl.active && (
         e.name.toLowerCase() === String(nl.title || "").toLowerCase() ||
-        (e.category || "").toLowerCase() === String(nl.category || "").toLowerCase()
+        (e.category || "").toLowerCase() === catLower
       );
       if (isMatch) e.status = "live";
       else if (e.status === "live") e.status = "concluded";
     });
+    (state.data.participants || []).forEach((p) => {
+      if (p.status === "on_stage" && String(p.event || "").toLowerCase() !== catLower) {
+        p.status = "done";
+      }
+    });
     persistData();
   };
 
-  // Add 1-tap Live / Concluded / Upcoming buttons to Admin -> Schedule rows
+  // 5) Add 1-tap Live / Concluded / Upcoming buttons in Admin -> Schedule
   const _origRenderEditorSchedule = renderEditorSchedule;
   renderEditorSchedule = function () {
     let html = _origRenderEditorSchedule();
@@ -5203,7 +5257,7 @@ else if (!document.getElementById("editor-modal").classList.contains("hidden")) 
     return html;
   };
 
-  // Show Live / Concluded badges on Schedule & hide Concluded events from Live -> Upcoming Next
+  // 6) Show Live / Concluded badges on Schedule & hide Concluded events from Live -> Upcoming Next
   const _origRenderActiveTab = renderActiveTab;
   renderActiveTab = function () {
     _origRenderActiveTab();
@@ -5219,7 +5273,6 @@ else if (!document.getElementById("editor-modal").classList.contains("hidden")) 
           badgeWrap.insertAdjacentHTML("beforeend", `<span class="px-2 py-0.5 rounded-md text-[10px] font-extrabold bg-emerald-500/15 text-emerald-500">✓ Concluded</span>`);
         }
       }
-      // Hide concluded events from the Live tab's Upcoming Next cards
       if (state.activeTab === "live" && ev.status === "concluded") {
         document.querySelectorAll(`button[onclick="toggleSaveEvent('${ev.id}')"]`).forEach((btn) => {
           const cardEl = btn.closest("div.p-4.rounded-2xl");
