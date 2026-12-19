@@ -5890,6 +5890,273 @@ else if (!document.getElementById("editor-modal").classList.contains("hidden")) 
       });
     }
   };
+</script><script>
+  // === MERGED: CHIEF GUESTS & JUDGES (LIVE + LINEUP + ADMIN) + CLICK-TO-EXPAND PARTICIPANTS ===
+  if (!Array.isArray(state.data.guestsJudges)) state.data.guestsJudges = [];
+  state.adminGjFormOpen = false;
+  state.adminGjEditId = "";
+  state.adminOpenPtGroup = null;
+
+  function toggleAdminGjForm() {
+    state.adminGjFormOpen = !state.adminGjFormOpen;
+    if (!state.adminGjFormOpen) state.adminGjEditId = "";
+    renderEditorDashboard();
+  }
+
+  function toggleAdminPtGroup(evName) {
+    state.adminOpenPtGroup = state.adminOpenPtGroup === evName ? null : evName;
+    renderEditorDashboard();
+  }
+
+  function editGuestJudge(id) {
+    const item = (state.data.guestsJudges || []).find((x) => x.id === id);
+    if (!item) return;
+    state.adminGjEditId = id;
+    state.adminGjFormOpen = true;
+    renderEditorDashboard();
+    setTimeout(() => {
+      const k = document.getElementById("ed-gj-kind");
+      const ev = document.getElementById("ed-gj-event");
+      const nm = document.getElementById("ed-gj-name");
+      const ti = document.getElementById("ed-gj-title");
+      if (k) k.value = item.kind || "guest";
+      if (ev) ev.value = item.event || "Inauguration (Day 1)";
+      if (nm) nm.value = item.name || "";
+      if (ti) ti.value = item.title || "";
+    }, 10);
+  }
+
+  function saveGuestJudge() {
+    const name = (document.getElementById("ed-gj-name")?.value || "").trim();
+    if (!name) {
+      showToast("Please enter a name.", "error");
+      return;
+    }
+    if (!Array.isArray(state.data.guestsJudges)) state.data.guestsJudges = [];
+    const obj = {
+      id: state.adminGjEditId || ("gj-" + Date.now()),
+      kind: document.getElementById("ed-gj-kind").value,
+      event: document.getElementById("ed-gj-event").value,
+      name,
+      title: (document.getElementById("ed-gj-title")?.value || "").trim()
+    };
+    const idx = state.data.guestsJudges.findIndex((x) => x.id === obj.id);
+    if (idx >= 0) state.data.guestsJudges[idx] = obj;
+    else state.data.guestsJudges.push(obj);
+
+    state.adminGjEditId = "";
+    state.adminGjFormOpen = false;
+    persistData();
+    renderEditorDashboard();
+    renderActiveTab();
+    showToast(`${obj.kind === "guest" ? "Chief Guest" : "Judge"} saved & synced!`, "success");
+  }
+
+  function deleteGuestJudge(id) {
+    state.data.guestsJudges = (state.data.guestsJudges || []).filter((x) => x.id !== id);
+    persistData();
+    renderEditorDashboard();
+    renderActiveTab();
+    showToast("Removed & synced!", "info");
+  }
+
+  function renderEditorGuestsJudges() {
+    const list = state.data.guestsJudges || [];
+    const chiefs = list.filter((x) => x.kind === "guest");
+    const judges = list.filter((x) => x.kind === "judge");
+    const options = [
+      "Inauguration (Day 1)", "Valedictory (Day 3)", "Day 1", "Day 2", "Day 3",
+      "Traditional Day", "Debate", "Singing", "Dance", "Drama", "Fashion Show", "Best Student"
+    ];
+
+    const rowHtml = (x, badgeCls) => `
+      <div class="p-2.5 rounded-xl surface-card flex items-center justify-between gap-2">
+        <div class="min-w-0">
+          <span class="px-1.5 py-0.5 rounded text-[9px] font-black ${badgeCls}">${escHtml(x.event)}</span>
+          <p class="text-xs font-extrabold mt-1 truncate">${escHtml(x.name)}</p>
+          ${x.title ? `<p class="text-[11px] text-muted truncate">${escHtml(x.title)}</p>` : ""}
+        </div>
+        <div class="flex items-center gap-1 shrink-0">
+          <button type="button" onclick="editGuestJudge('${x.id}')" class="p-1.5 rounded-lg bg-violet-500/15 text-violet-400" title="Edit">✎</button>
+          <button type="button" onclick="deleteGuestJudge('${x.id}')" class="px-2 py-1 rounded-lg bg-rose-500/15 text-rose-500 text-[10px] font-bold">Delete</button>
+        </div>
+      </div>`;
+
+    return `
+      <div class="flex items-center justify-between gap-2">
+        <p class="text-xs font-bold text-muted">Chief Guests (${chiefs.length}) • Judges (${judges.length})</p>
+        <button type="button" onclick="toggleAdminGjForm()" class="px-3 py-1.5 rounded-xl text-[11px] font-extrabold ${state.adminGjFormOpen ? "surface-elevated text-muted" : "bg-violet-600 text-white hover:bg-violet-500"}">
+          ${state.adminGjFormOpen ? "Close ✕" : "+ Add Guest / Judge"}
+        </button>
+      </div>
+
+      ${state.adminGjFormOpen ? `
+        <div class="p-4 rounded-2xl surface-elevated border border-amber-500/35 space-y-2.5">
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <select id="ed-gj-kind" class="px-3 py-2 rounded-xl surface-card text-xs font-semibold">
+              <option value="guest">★ Chief Guest / Dignitary</option>
+              <option value="judge">⚖ Competition Judge</option>
+            </select>
+            <select id="ed-gj-event" class="px-3 py-2 rounded-xl surface-card text-xs font-semibold">
+              ${options.map((o) => `<option value="${escHtml(o)}">${escHtml(o)}</option>`).join("")}
+            </select>
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <input id="ed-gj-name" type="text" placeholder="Full Name" class="px-3 py-2 rounded-xl surface-card text-xs font-semibold" />
+            <input id="ed-gj-title" type="text" placeholder="Designation / Institution (Optional)" class="px-3 py-2 rounded-xl surface-card text-xs" />
+          </div>
+          <button type="button" onclick="saveGuestJudge()" class="w-full py-2 rounded-xl bg-amber-500 text-black text-xs font-extrabold hover:bg-amber-400">Save &amp; Sync Live</button>
+        </div>` : ""}
+
+      <div class="rounded-2xl surface-elevated overflow-hidden border border-amber-500/25">
+        <div class="px-3.5 py-2 bg-amber-500/15 border-b border-white/10 text-xs font-black text-amber-400">★ Chief Guests &amp; Dignitaries (${chiefs.length})</div>
+        <div class="p-2.5 space-y-2">
+          ${chiefs.length ? chiefs.map((x) => rowHtml(x, "bg-amber-400 text-black")).join("") : `<p class="text-xs text-muted p-2">No chief guests added yet.</p>`}
+        </div>
+      </div>
+
+      <div class="rounded-2xl surface-elevated overflow-hidden border border-violet-500/25">
+        <div class="px-3.5 py-2 bg-violet-500/15 border-b border-white/10 text-xs font-black text-violet-300">⚖ Competition Judges (${judges.length})</div>
+        <div class="p-2.5 space-y-2">
+          ${judges.length ? judges.map((x) => rowHtml(x, "bg-violet-500/25 text-violet-200")).join("") : `<p class="text-xs text-muted p-2">No judges added yet.</p>`}
+        </div>
+      </div>`;
+  }
+
+  // 1) Never auto-expand participants when jumping from Schedule -> Lineup
+  const _origJumpLineupMerged = jumpToLineupCompetition;
+  jumpToLineupCompetition = function (categoryName) {
+    _origJumpLineupMerged(categoryName);
+    state.expandedParticipantsId = null;
+    renderActiveTab();
+  };
+
+  // 2) Admin Modal: add "★ Guests & Judges" tab + accordion for Admin -> Participants
+  const _origDashMerged = renderEditorDashboard;
+  renderEditorDashboard = function () {
+    _origDashMerged();
+
+    const tabsEl = document.getElementById("editor-tabs");
+    if (tabsEl && !tabsEl.querySelector("#tab-btn-guests")) {
+      const active = state.editorTab === "guests";
+      tabsEl.insertAdjacentHTML(
+        "beforeend",
+        `<button id="tab-btn-guests" type="button" onclick="setEditorTab('guests')" class="px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition ${active ? "bg-amber-500 text-black shadow" : "surface-elevated text-muted hover:text-white"}">★ Guests &amp; Judges</button>`
+      );
+    }
+
+    const body = document.getElementById("editor-body");
+    if (!body) return;
+
+    if (state.editorTab === "guests") {
+      body.innerHTML = renderEditorGuestsJudges();
+      return;
+    }
+
+    if (state.editorTab === "participants") {
+      const hasSearch = Boolean((state.adminParticipantSearch || "").trim());
+      const singleCompSelected = state.adminPtComp && state.adminPtComp !== "ALL";
+      body.querySelectorAll("div.rounded-2xl.surface-elevated.overflow-hidden").forEach((card) => {
+        const hdr = card.firstElementChild;
+        const listBox = hdr && hdr.nextElementSibling;
+        const titleEl = hdr && hdr.querySelector("span.text-xs.font-black");
+        if (!hdr || !listBox || !titleEl) return;
+        const evName = titleEl.textContent.trim();
+        const isOpen = hasSearch || singleCompSelected || state.adminOpenPtGroup === evName;
+        hdr.style.cursor = "pointer";
+        hdr.setAttribute("onclick", `toggleAdminPtGroup('${evName.replace(/'/g, "\\'")}')`);
+        if (!hdr.querySelector(".pt-acc-arrow")) {
+          hdr.insertAdjacentHTML("beforeend", `<span class="pt-acc-arrow text-xs font-black text-violet-300 ml-2">${isOpen ? "▴" : "▾"}</span>`);
+        }
+        if (!isOpen) listBox.classList.add("hidden");
+      });
+    }
+  };
+
+  // 3) Public Tabs: Chief Guests & Judges on Live tab + Judges & click-to-expand Participants on Lineup tab
+  const _origTabMerged = renderActiveTab;
+  renderActiveTab = function () {
+    _origTabMerged();
+    const list = state.data.guestsJudges || [];
+
+    // Live tab -> show BOTH Chief Guests and Competition Judges right above Fest Partners & Sponsors
+    if (state.activeTab === "live" && list.length) {
+      const chiefs = list.filter((x) => x.kind === "guest");
+      const judges = list.filter((x) => x.kind === "judge");
+      const main = document.getElementById("app-main");
+      const sections = main ? main.querySelectorAll("section") : [];
+      const sponsorSec = sections.length ? sections[sections.length - 1] : null;
+
+      if (sponsorSec && !document.getElementById("live-guests-judges-sec")) {
+        const sec = document.createElement("section");
+        sec.id = "live-guests-judges-sec";
+        sec.className = "space-y-4 pt-1";
+        sec.innerHTML = `
+          ${chiefs.length ? `
+            <div class="space-y-2.5">
+              <h3 class="text-sm font-extrabold flex items-center gap-2 text-amber-400">★ Chief Guests &amp; Dignitaries</h3>
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                ${chiefs.map((g) => `
+                  <div class="p-4 rounded-2xl surface-card border border-amber-400/35 bg-gradient-to-br from-amber-500/15 via-violet-500/10 to-transparent space-y-1">
+                    <span class="inline-block px-2 py-0.5 rounded-md text-[10px] font-black uppercase bg-amber-400 text-black">${escHtml(g.event)}</span>
+                    <p class="text-sm font-black">${escHtml(g.name)}</p>
+                    ${g.title ? `<p class="text-xs text-muted">${escHtml(g.title)}</p>` : ""}
+                  </div>`).join("")}
+              </div>
+            </div>` : ""}
+
+          ${judges.length ? `
+            <div class="space-y-2.5">
+              <h3 class="text-sm font-extrabold flex items-center gap-2 text-violet-400">⚖ Esteemed Competition Judges</h3>
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                ${judges.map((j) => `
+                  <div class="p-3.5 rounded-2xl surface-card border border-violet-500/30 space-y-1">
+                    <span class="inline-block px-2 py-0.5 rounded-md text-[10px] font-black uppercase bg-violet-500/20 text-violet-300">${escHtml(j.event)}</span>
+                    <p class="text-sm font-extrabold">${escHtml(j.name)}</p>
+                    ${j.title ? `<p class="text-xs text-muted">${escHtml(j.title)}</p>` : ""}
+                  </div>`).join("")}
+              </div>
+            </div>` : ""}
+        `;
+        sponsorSec.parentNode.insertBefore(sec, sponsorSec);
+      }
+    }
+
+    // Lineup tab -> Judges inside matching Competition cards + keep Participants collapsed until clicked
+    if (state.activeTab === "lineup" && state.lineupSubTab === "competitions") {
+      const judges = list.filter((x) => x.kind === "judge");
+      (state.data.lineup || []).forEach((item) => {
+        const card = document.getElementById("lineup-card-" + item.id);
+        if (!card) return;
+
+        // Collapse participants drawer unless this card's Participants button was explicitly clicked
+        if (state.expandedParticipantsId !== item.id) {
+          card.querySelectorAll("div.mt-3.pt-3.border-t").forEach((box) => {
+            if (box.textContent.includes("Slot") || box.textContent.includes("Participant") || box.querySelector('button[onclick^="putParticipantOnStage"]')) {
+              box.classList.add("hidden");
+            }
+          });
+        }
+
+        // Inject Judges box for this competition
+        const matched = judges.filter((j) => String(j.event || "").toLowerCase() === String(item.name || "").toLowerCase());
+        if (matched.length && !card.querySelector(".lineup-judges-box")) {
+          const inner = card.querySelector("div.p-4, div.p-5") || card;
+          inner.insertAdjacentHTML("beforeend", `
+            <div class="lineup-judges-box mt-3 p-3 rounded-2xl bg-amber-500/10 border border-amber-500/30 space-y-2">
+              <p class="text-[10px] font-extrabold uppercase tracking-wider text-amber-400">⚖ Esteemed Judges • ${escHtml(item.name)}</p>
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                ${matched.map((j) => `
+                  <div class="p-2.5 rounded-xl surface-card">
+                    <p class="text-xs font-extrabold">${escHtml(j.name)}</p>
+                    ${j.title ? `<p class="text-[11px] text-muted">${escHtml(j.title)}</p>` : ""}
+                  </div>`).join("")}
+              </div>
+            </div>`);
+        }
+      });
+    }
+  };
 </script>
 </body>
 </html>
