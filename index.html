@@ -6077,13 +6077,13 @@ else if (!document.getElementById("editor-modal").classList.contains("hidden")) 
   const _origTabMerged = renderActiveTab;
   renderActiveTab = function () {
     _origTabMerged();
-    const list = state.data.guestsJudges || [];
+    const list = Array.isArray(state.data.guestsJudges) ? state.data.guestsJudges : [];
 
     // Live tab -> show BOTH Chief Guests and Competition Judges right above Fest Partners & Sponsors
     if (state.activeTab === "live" && list.length) {
       const chiefs = list.filter((x) => x.kind === "guest");
       const judges = list.filter((x) => x.kind === "judge");
-      const main = document.getElementById("app-main");
+      const main = document.getElementById("main-content") || document.querySelector("main");
       const sections = main ? main.querySelectorAll("section") : [];
       const sponsorSec = sections.length ? sections[sections.length - 1] : null;
 
