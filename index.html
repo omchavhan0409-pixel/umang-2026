@@ -6157,6 +6157,366 @@ else if (!document.getElementById("editor-modal").classList.contains("hidden")) 
       });
     }
   };
+</script><script>
+(function () {
+  // === UMANG 2026 UX UPGRADE: AUTO-SHIFT SLOTS + COMPACT ADMIN + LIVE 5-ROW SCROLL + PER-COMP SHEET SYNC + EDIT TOGGLES ===
+  if (window.__umangUxUpgradeLoaded) return;
+  window.__umangUxUpgradeLoaded = true;
+
+  state.adminShowKpi = false;
+  state.openCompSheetId = null;
+  state.openQuickAddId = null;
+  state.adminFormOpenMap = state.adminFormOpenMap || {};
+
+  // ---------- 0) COMPACT ADMIN & SCROLLBAR STYLES ----------
+  if (!document.getElementById("umang-ux-upgrade-css")) {
+    const style = document.createElement("style");
+    style.id = "umang-ux-upgrade-css";
+    style.textContent = `
+      #editor-modal > div { max-width: 68rem !important; height: 98dvh !important; margin-top: 0.25rem !important; margin-bottom: 0.25rem !important; }
+      #editor-modal > div > div:first-child { padding: 0.45rem 0.75rem !important; }
+      #editor-modal > div > div:first-child p { display: none !important; }
+      #editor-kpi-strip { padding: 0.45rem 0.75rem !important; }
+      #editor-tabs { padding: 0.35rem 0.75rem !important; gap: 0.35rem !important; }
+      #editor-tabs button { padding: 0.35rem 0.65rem !important; font-size: 11px !important; border-radius: 0.65rem !important; }
+      #editor-body { padding: 0.75rem !important; flex: 1 1 0% !important; min-height: 0 !important; }
+      .umang-live-pt-scroll { scrollbar-width: thin; scrollbar-color: rgba(139,92,246,0.5) transparent; }
+      .umang-live-pt-scroll::-webkit-scrollbar { width: 5px; }
+      .umang-live-pt-scroll::-webkit-scrollbar-thumb { background: rgba(139,92,246,0.5); border-radius: 999px; }
+    `;
+    document.head.appendChild(style);
+  }
+
+  // ---------- 1) SMART AUTO-SHIFT SLOT NUMBERING ----------
+  function parseSlotNum(v) {
+    const n = parseInt(String(v || "").replace(/\D/g, ""), 10);
+    return Number.isFinite(n) && n >= 1 ? n : null;
+  }
+  function fmtSlot(n) {
+    return String(n).padStart(2, "0");
+  }
+  function shiftSlotsForCompetition(eventName, movedId, rawSlot) {
+    const targetNum = parseSlotNum(rawSlot);
+    if (!targetNum || !Array.isArray(state.data.participants)) return;
+    const evLower = String(eventName || "").toLowerCase();
+    const moved = state.data.participants.find((p) => p.id === movedId);
+    if (!moved) return;
+
+    moved.slot = fmtSlot(targetNum);
+
+    const others = state.data.participants
+      .filter((p) => p.id !== movedId && String(p.event || "").toLowerCase() === evLower)
+      .sort((a, b) => (parseSlotNum(a.slot) || 9999) - (parseSlotNum(b.slot) || 9999));
+
+    let cursor = targetNum;
+    for (const o of others) {
+      const cur = parseSlotNum(o.slot);
+      if (cur === null) continue;
+      if (cur === cursor) {
+        o.slot = fmtSlot(cur + 1);
+        cursor = cur + 1;
+      } else if (cur > cursor) {
+        break;
+      }
+    }
+  }
+
+  // Hook Admin -> Save Participant
+  const _origSaveEditorPt = window.saveEditorParticipant;
+  if (typeof _origSaveEditorPt === "function") {
+    window.saveEditorParticipant = function () {
+      const idEl = document.getElementById("ed-pt-id");
+      const evEl = document.getElementById("ed-pt-event");
+      const slotEl = document.getElementById("ed-pt-slot");
+      const prevIds = new Set((state.data.participants || []).map((p) => p.id));
+      const existingId = idEl ? idEl.value : "";
+      const eventName = evEl ? evEl.value : "";
+      const desiredSlot = slotEl ? slotEl.value.trim() : "";
+
+      _origSaveEditorPt();
+
+      const saved = existingId
+        ? (state.data.participants || []).find((p) => p.id === existingId)
+        : (state.data.participants || []).find((p) => !prevIds.has(p.id));
+
+      if (saved && desiredSlot) {
+        shiftSlotsForCompetition(saved.event || eventName, saved.id, desiredSlot);
+        persistData();
+        renderEditorDashboard();
+        renderActiveTab();
+      }
+    };
+  }
+
+  // Hook Lineup -> Inline Edit Participant
+  const _origSaveInlinePt = window.saveInlineParticipant;
+  if (typeof _origSaveInlinePt === "function") {
+    window.saveInlineParticipant = function (id) {
+      const slotEl = document.getElementById("il-slot-" + id);
+      const desiredSlot = slotEl ? slotEl.value.trim() : "";
+      _origSaveInlinePt(id);
+      const p = (state.data.participants || []).find((x) => x.id === id);
+      if (p && desiredSlot) {
+        shiftSlotsForCompetition(p.event, p.id, desiredSlot);
+        persistData();
+        renderActiveTab();
+      }
+    };
+  }
+
+  // Hook Lineup -> Quick Add Participant
+  const _origQuickAddPt = window.addLineupQuickParticipant;
+  if (typeof _origQuickAddPt === "function") {
+    window.addLineupQuickParticipant = function (eventName, safeKey) {
+      const slotEl = document.getElementById("lq-slot-" + safeKey);
+      const desiredSlot = slotEl ? slotEl.value.trim() : "";
+      const prevIds = new Set((state.data.participants || []).map((p) => p.id));
+      _origQuickAddPt(eventName, safeKey);
+      const added = (state.data.participants || []).find((p) => !prevIds.has(p.id));
+      if (added && desiredSlot) {
+        shiftSlotsForCompetition(eventName, added.id, desiredSlot);
+        persistData();
+        renderActiveTab();
+      }
+    };
+  }
+
+  // ---------- 2) PER-COMPETITION GOOGLE SHEET SYNC (LINEUP) ----------
+  window.toggleCompSheetBox = function (itemId) {
+    state.openCompSheetId = state.openCompSheetId === itemId ? null : itemId;
+    renderActiveTab();
+  };
+  window.toggleCompQuickAdd = function (itemId) {
+    state.openQuickAddId = state.openQuickAddId === itemId ? null : itemId;
+    renderActiveTab();
+  };
+  window.syncCompGoogleSheet = async function (eventName, safeKey, mode) {
+    const input = document.getElementById("comp-sheet-url-" + safeKey);
+    const rawUrl = input ? input.value.trim() : "";
+    const csvUrl = normalizeGoogleSheetCsvUrl(rawUrl);
+    if (!csvUrl) {
+      showToast("Paste a valid Google Sheets link (Share → Anyone with link).", "error");
+      return;
+    }
+    if (!state.data.compSheetUrls || typeof state.data.compSheetUrls !== "object") {
+      state.data.compSheetUrls = {};
+    }
+    state.data.compSheetUrls[eventName] = rawUrl;
+    persistData();
+
+    try {
+      showToast("Syncing " + eventName + " sheet...", "info");
+      const res = await fetch(csvUrl, { cache: "no-store" });
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      const csvText = await res.text();
+      const rows = parseParticipantsText(csvText, eventName).map((r) => ({ ...r, event: eventName }));
+      if (!rows.length) {
+        showToast("Sheet loaded, but no participant rows found.", "error");
+        return;
+      }
+      if (!Array.isArray(state.data.participants)) state.data.participants = [];
+      const evLower = eventName.toLowerCase();
+      if (mode === "replace") {
+        state.data.participants = state.data.participants.filter(
+          (p) => String(p.event || "").toLowerCase() !== evLower
+        );
+      }
+      rows.forEach((r, i) => {
+        const count = state.data.participants.filter(
+          (x) => String(x.event || "").toLowerCase() === evLower
+        ).length;
+        state.data.participants.push({
+          id: "pt-" + Date.now() + "-" + i,
+          event: eventName,
+          slot: r.slot || fmtSlot(count + 1),
+          name: r.name,
+          className: r.className || "",
+          subject: r.subject || "",
+          department: formatParticipantDept(r.className, r.subject, r.department),
+          act: r.act || "",
+          status: r.status || "waiting"
+        });
+      });
+      persistData();
+      renderActiveTab();
+      if (!document.getElementById("editor-modal").classList.contains("hidden")) {
+        renderEditorDashboard();
+      }
+      showToast("Synced " + rows.length + " participants to " + eventName + "!", "success");
+    } catch (err) {
+      showToast("Couldn't fetch Sheet. Set Share → Anyone with link (Viewer).", "error");
+    }
+  };
+
+  // ---------- 3) COMPACT ADMIN HEADER + COLLAPSIBLE KPI + TOGGLE-TO-VIEW FORMS ----------
+  window.toggleAdminKpiBar = function () {
+    state.adminShowKpi = !state.adminShowKpi;
+    renderEditorDashboard();
+  };
+  window.toggleAdminFormSection = function (tabKey) {
+    state.adminFormOpenMap[tabKey] = !state.adminFormOpenMap[tabKey];
+    renderEditorDashboard();
+  };
+
+  // Auto-open form when clicking Edit on any Admin item
+  ["editEditorParticipant", "editEditorWinner", "editEditorEvent", "editEditorCommittee"].forEach((fn) => {
+    const orig = window[fn];
+    if (typeof orig === "function") {
+      window[fn] = function () {
+        state.adminFormOpenMap[state.editorTab] = true;
+        return orig.apply(this, arguments);
+      };
+    }
+  });
+
+  const _origRenderAdmin = window.renderEditorDashboard;
+  window.renderEditorDashboard = function () {
+    _origRenderAdmin();
+
+    const modal = document.getElementById("editor-modal");
+    const kpi = document.getElementById("editor-kpi-strip");
+    if (modal && kpi) {
+      kpi.classList.toggle("hidden", !state.adminShowKpi);
+      const actionBar = modal.querySelector("#close-editor-btn")?.parentElement;
+      if (actionBar) {
+        let kpiBtn = document.getElementById("umang-kpi-toggle-btn");
+        if (!kpiBtn) {
+          kpiBtn = document.createElement("button");
+          kpiBtn.id = "umang-kpi-toggle-btn";
+          kpiBtn.type = "button";
+          kpiBtn.setAttribute("onclick", "toggleAdminKpiBar()");
+          kpiBtn.className = "px-2.5 py-1.5 rounded-xl text-[11px] font-bold surface-elevated hover:bg-violet-500/15 transition";
+          actionBar.insertBefore(kpiBtn, actionBar.firstChild);
+        }
+        kpiBtn.textContent = state.adminShowKpi ? "Stats ▴" : "Stats ▾";
+      }
+    }
+
+    const body = document.getElementById("editor-body");
+    const tab = state.editorTab;
+    const toggleableTabs = ["participants", "winners", "schedule", "sponsors", "committee", "guests"];
+    if (body && toggleableTabs.includes(tab)) {
+      const formCards = Array.from(body.children).filter((el) => {
+        if (!el.querySelector || el.classList.contains("umang-admin-toggle-wrap")) return false;
+        if (el.querySelector('input[type="search"]')) return false;
+        return Boolean(
+          el.querySelector(
+            'button[onclick*="saveEditor"], button[onclick*="addEditor"], button[onclick*="bulkAdd"], button[onclick*="syncFromGoogleSheet"], button[onclick*="saveGuest"], button[onclick*="addGuest"]'
+          )
+        );
+      });
+      if (formCards.length) {
+        const isOpen = Boolean(state.adminFormOpenMap[tab]);
+        const wrap = document.createElement("div");
+        wrap.className = "umang-admin-toggle-wrap flex items-center justify-between gap-2";
+        wrap.innerHTML = `
+          <button id="umang-admin-form-toggle" type="button" onclick="toggleAdminFormSection('${tab}')"
+            class="px-3 py-1.5 rounded-xl text-xs font-extrabold ${isOpen ? "bg-violet-600 text-white" : "bg-violet-500/15 text-violet-400 border border-violet-500/30"} transition">
+            ${isOpen ? "− Hide Add / Edit Tools" : "+ Add / Edit / Import Tools ▾"}
+          </button>`;
+        body.insertBefore(wrap, formCards[0]);
+        formCards.forEach((fc) => fc.classList.toggle("hidden", !isOpen));
+      }
+    }
+  };
+
+  // ---------- 4) LIVE TAB 5-PARTICIPANT SCROLL + LINEUP EDIT TOGGLES & SHEET SYNC ----------
+  const _origRenderActive = window.renderActiveTab;
+  window.renderActiveTab = function () {
+    _origRenderActive();
+
+    // 4a) LIVE TAB: Show up to 5 participants in a scrollable box
+    if (state.activeTab === "live") {
+      const main = document.getElementById("main-content");
+      if (main) {
+        const ptGrids = Array.from(main.querySelectorAll("div.grid")).filter((g) => {
+          const cards = Array.from(g.children);
+          return cards.length > 5 && cards.some((c) => /#\d+/.test(c.textContent));
+        });
+        ptGrids.forEach((grid) => {
+          const total = grid.children.length;
+          grid.classList.add("umang-live-pt-scroll");
+          grid.style.maxHeight = window.innerWidth >= 1024 ? "275px" : "370px";
+          grid.style.overflowY = "auto";
+          grid.style.paddingRight = "4px";
+          if (!grid.nextElementSibling || !grid.nextElementSibling.classList.contains("umang-pt-scroll-hint")) {
+            grid.insertAdjacentHTML(
+              "afterend",
+              `<p class="umang-pt-scroll-hint text-[11px] font-semibold text-muted text-center mt-1.5">Showing 5 of ${total} participants — scroll box above to see more ↕</p>`
+            );
+          }
+        });
+      }
+    }
+
+    // 4b) LINEUP TAB: Toggle-to-view Quick Add + Per-Competition Sheet Sync
+    if (state.activeTab === "lineup" && state.lineupSubTab === "competitions") {
+      const unlocked = Boolean(state.inlineEditUnlocked);
+      (state.data.lineup || []).forEach((item) => {
+        const card = document.getElementById("lineup-card-" + item.id);
+        if (!card) return;
+        const safeKey = item.id.replace(/[^a-zA-Z0-9_-]/g, "");
+        const savedUrl = (state.data.compSheetUrls && state.data.compSheetUrls[item.name]) || "";
+        const sheetOpen = state.openCompSheetId === item.id;
+        const quickOpen = state.openQuickAddId === item.id;
+        const escapedName = escHtml(item.name).replace(/'/g, "\\'");
+
+        // Keep participants collapsed even when Edit Mode is ON until clicked
+        if (state.expandedParticipantsId !== item.id) {
+          card.querySelectorAll("div.pt-3.border-t").forEach((box) => {
+            if (box.textContent.includes("Participants (") || box.querySelector('button[onclick^="addLineupQuickParticipant"]')) {
+              box.classList.add("hidden");
+            }
+          });
+        }
+
+        if (unlocked) {
+          // Collapse Quick Add / Paste box behind a toggle button
+          const quickAddBox = card.querySelector("div.border-dashed");
+          if (quickAddBox && !quickAddBox.previousElementSibling?.classList.contains("umang-qa-toggle")) {
+            quickAddBox.insertAdjacentHTML(
+              "beforebegin",
+              `<button type="button" onclick="toggleCompQuickAdd('${item.id}')"
+                class="umang-qa-toggle w-full py-1.5 px-3 rounded-xl text-[11px] font-extrabold ${quickOpen ? "bg-violet-600 text-white" : "bg-violet-500/15 text-violet-400 border border-violet-500/30"} transition">
+                ${quickOpen ? "− Hide Quick Add / Paste" : "+ Quick Add / Paste Participant ▾"}
+              </button>`
+            );
+            quickAddBox.classList.toggle("hidden", !quickOpen);
+          }
+
+          // Per-competition Google Sheet Sync toggle & mini-panel
+          const innerBody = card.querySelector("div.p-4");
+          if (innerBody && !card.querySelector(".umang-comp-sheet-wrap")) {
+            innerBody.insertAdjacentHTML(
+              "beforeend",
+              `<div class="umang-comp-sheet-wrap pt-2 border-t border-[var(--border-subtle)] space-y-2">
+                <button type="button" onclick="toggleCompSheetBox('${item.id}')"
+                  class="w-full py-1.5 px-3 rounded-xl text-[11px] font-extrabold flex items-center justify-center gap-1.5 ${sheetOpen ? "bg-emerald-600 text-white" : "bg-emerald-500/15 text-emerald-400 border border-emerald-500/30"} transition">
+                  <span>📊 Sheet Sync (${escHtml(item.name)}) ${sheetOpen ? "▴" : "▾"}</span>
+                </button>
+                <div class="${sheetOpen ? "" : "hidden"} p-2.5 rounded-2xl surface-elevated border border-emerald-500/30 space-y-2">
+                  <input id="comp-sheet-url-${safeKey}" type="url" value="${escHtml(savedUrl)}"
+                    placeholder="Paste ${escHtml(item.name)} Google Sheet link (Anyone with link)"
+                    class="w-full px-2.5 py-1.5 rounded-lg surface-card text-[11px] font-mono focus:outline-none focus:ring-2 focus:ring-emerald-500" />
+                  <div class="grid grid-cols-2 gap-1.5">
+                    <button type="button" onclick="syncCompGoogleSheet('${escapedName}', '${safeKey}', 'replace')"
+                      class="py-1.5 px-2 rounded-lg bg-emerald-600 text-white text-[11px] font-bold hover:bg-emerald-500">
+                      Sync (Replace This)
+                    </button>
+                    <button type="button" onclick="syncCompGoogleSheet('${escapedName}', '${safeKey}', 'append')"
+                      class="py-1.5 px-2 rounded-lg bg-violet-600 text-white text-[11px] font-bold hover:bg-violet-500">
+                      Sync (Append)
+                    </button>
+                  </div>
+                </div>
+              </div>`
+            );
+          }
+        }
+      });
+    }
+  };
+})();
 </script>
 </body>
 </html>
