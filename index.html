@@ -6633,6 +6633,298 @@ else if (!document.getElementById("editor-modal").classList.contains("hidden")) 
     };
   }
 })();
+</script><script>
+(function () {
+  // === ADMIN PARTICIPANTS DRAG-AND-DROP (DESKTOP + MOBILE TOUCH) + 1-TAP ▲▼ + SCROLL FIX ===
+  if (window.__umangAdminDndLoaded) return;
+  window.__umangAdminDndLoaded = true;
+
+  if (!document.getElementById("umang-dnd-css")) {
+    const st = document.createElement("style");
+    st.id = "umang-dnd-css";
+    st.textContent = `
+      .umang-dnd-row { transition: transform 120ms ease, box-shadow 120ms ease, border-color 120ms ease; }
+      .umang-dnd-row.is-dragging { opacity: 0.45; transform: scale(0.99); border-color: #a855f7 !important; }
+      .umang-dnd-row.drop-before { box-shadow: 0 -3px 0 0 #a855f7 !important; }
+      .umang-dnd-row.drop-after { box-shadow: 0 3px 0 0 #a855f7 !important; }
+      .umang-drag-handle { touch-action: none; cursor: grab; user-select: none; -webkit-user-select: none; }
+      .umang-drag-handle:active { cursor: grabbing; }
+    `;
+    document.head.appendChild(st);
+  }
+
+  function fmtSlot(n) {
+    return String(n).padStart(2, "0");
+  }
+  function parseSlotNum(v) {
+    const n = parseInt(String(v || "").replace(/\D/g, ""), 10);
+    return Number.isFinite(n) && n >= 1 ? n : 9999;
+  }
+
+  function extractPtId(rowEl) {
+    const btn = rowEl.querySelector(
+      'button[onclick*="editEditorParticipant("], button[onclick*="deleteEditorParticipant("], button[onclick*="putParticipantOnStage("]'
+    );
+    if (!btn) return null;
+    const m = (btn.getAttribute("onclick") || "").match(/['"]([^'"]+)['"]/);
+    return m ? m[1] : null;
+  }
+
+  // Save new order for one competition with clean gap-free slots (01, 02, 03...)
+  function applyCompetitionOrder(eventName, orderedIds) {
+    if (!Array.isArray(state.data.participants) || !orderedIds.length) return;
+    const evLower = String(eventName || "").toLowerCase();
+    const byId = new Map(state.data.participants.map((p) => [p.id, p]));
+    const seen = new Set();
+    const ordered = [];
+
+    orderedIds.forEach((id) => {
+      const p = byId.get(id);
+      if (p && !seen.has(id) && String(p.event || "").toLowerCase() === evLower) {
+        seen.add(id);
+        ordered.push(p);
+      }
+    });
+
+    // Keep any non-visible items of the same competition safely appended at the end
+    state.data.participants
+      .filter((p) => String(p.event || "").toLowerCase() === evLower && !seen.has(p.id))
+      .sort((a, b) => parseSlotNum(a.slot) - parseSlotNum(b.slot))
+      .forEach((p) => ordered.push(p));
+
+    ordered.forEach((p, idx) => {
+      p.slot = fmtSlot(idx + 1);
+    });
+
+    const others = state.data.participants.filter(
+      (p) => String(p.event || "").toLowerCase() !== evLower
+    );
+    state.data.participants = others.concat(ordered);
+
+    const body = document.getElementById("editor-body");
+    const prevScroll = body ? body.scrollTop : 0;
+
+    persistData();
+    renderEditorDashboard();
+    renderActiveTab();
+
+    const bodyAfter = document.getElementById("editor-body");
+    if (bodyAfter) bodyAfter.scrollTop = prevScroll;
+    showToast("Slots reordered & synced!", "success");
+  }
+
+  // 1-tap ▲ / ▼ fallback for quick phone edits
+  window.nudgeAdminParticipant = function (ptId, delta) {
+    const p = (state.data.participants || []).find((x) => x.id === ptId);
+    if (!p) return;
+    const evLower = String(p.event || "").toLowerCase();
+    const list = state.data.participants
+      .filter((x) => String(x.event || "").toLowerCase() === evLower)
+      .sort((a, b) => parseSlotNum(a.slot) - parseSlotNum(b.slot));
+    const idx = list.findIndex((x) => x.id === ptId);
+    const nextIdx = idx + delta;
+    if (idx < 0 || nextIdx < 0 || nextIdx >= list.length) return;
+    const [moved] = list.splice(idx, 1);
+    list.splice(nextIdx, 0, moved);
+    applyCompetitionOrder(p.event, list.map((x) => x.id));
+  };
+
+  function autoScrollEditor(clientY) {
+    const body = document.getElementById("editor-body");
+    if (!body) return;
+    const rect = body.getBoundingClientRect();
+    const edge = 65;
+    if (clientY < rect.top + edge) body.scrollTop -= 14;
+    else if (clientY > rect.bottom - edge) body.scrollTop += 14;
+  }
+
+  function clearDropIndicators(container) {
+    container.querySelectorAll(".drop-before, .drop-after").forEach((el) => {
+      el.classList.remove("drop-before", "drop-after");
+    });
+  }
+
+  function wireDragAndDrop() {
+    if (state.editorTab !== "participants") return;
+    const body = document.getElementById("editor-body");
+    if (!body) return;
+
+    // Pause drag-and-drop while search text is active so hidden rows aren't scrambled
+    const isSearching = Boolean((state.adminParticipantSearch || "").trim());
+
+    const candidateBtns = body.querySelectorAll('button[onclick*="editEditorParticipant("]');
+    const containers = new Set();
+
+    candidateBtns.forEach((btn) => {
+      let row = btn.closest("div.rounded-2xl, div.rounded-xl");
+      while (row && row.parentElement && row.parentElement !== body) {
+        const parent = row.parentElement;
+        const siblingsWithEdit = Array.from(parent.children).filter(
+          (c) => c.querySelector && c.querySelector('button[onclick*="editEditorParticipant("]')
+        );
+        if (siblingsWithEdit.length >= 1 && !parent.classList.contains("flex")) break;
+        row = parent;
+      }
+      if (!row || !row.parentElement) return;
+      const ptId = extractPtId(row);
+      const pt = (state.data.participants || []).find((x) => x.id === ptId);
+      if (!pt) return;
+
+      row.classList.add("umang-dnd-row");
+      row.dataset.ptId = pt.id;
+      row.dataset.ptEvent = pt.event || "";
+      row.parentElement.dataset.dndEvent = pt.event || "";
+      containers.add(row.parentElement);
+
+      if (!isSearching && !row.querySelector(".umang-dnd-controls")) {
+        const ctrl = document.createElement("div");
+        ctrl.className = "umang-dnd-controls flex items-center gap-1 shrink-0";
+        const escId = pt.id.replace(/'/g, "\\'");
+        ctrl.innerHTML = `
+          <span class="umang-drag-handle px-1.5 py-1.5 rounded-lg surface-card text-muted hover:text-violet-400 text-xs font-black leading-none" title="Drag to reorder">⋮⋮</span>
+          <div class="flex flex-col gap-0.5">
+            <button type="button" onclick="event.stopPropagation(); nudgeAdminParticipant('${escId}', -1)" class="px-1 py-0.5 rounded surface-card text-[9px] font-black text-muted hover:text-violet-400 leading-none" title="Move up">▲</button>
+            <button type="button" onclick="event.stopPropagation(); nudgeAdminParticipant('${escId}', 1)" class="px-1 py-0.5 rounded surface-card text-[9px] font-black text-muted hover:text-violet-400 leading-none" title="Move down">▼</button>
+          </div>`;
+
+        // Wrap handle + participant info together so right-side action buttons stay aligned
+        const origFirst = row.firstElementChild;
+        if (origFirst) {
+          const leftWrap = document.createElement("div");
+          leftWrap.className = "flex items-center gap-2 min-w-0 flex-1";
+          row.insertBefore(leftWrap, origFirst);
+          leftWrap.appendChild(ctrl);
+          leftWrap.appendChild(origFirst);
+        }
+      }
+    });
+
+    if (isSearching) return;
+
+    containers.forEach((container) => {
+      if (container.dataset.dndWired === "1") return;
+      container.dataset.dndWired = "1";
+
+      let draggedRow = null;
+      let dropTarget = null;
+      let dropAfter = false;
+
+      const rows = Array.from(container.children).filter((c) => c.dataset && c.dataset.ptId);
+      rows.forEach((row) => {
+        row.setAttribute("draggable", "true");
+
+        // --- Desktop HTML5 Drag & Drop ---
+        row.addEventListener("dragstart", (e) => {
+          if (e.target && e.target.closest("button, input, select, textarea, a")) {
+            e.preventDefault();
+            return;
+          }
+          draggedRow = row;
+          row.classList.add("is-dragging");
+          if (e.dataTransfer) {
+            e.dataTransfer.effectAllowed = "move";
+            e.dataTransfer.setData("text/plain", row.dataset.ptId);
+          }
+        });
+
+        row.addEventListener("dragover", (e) => {
+          if (!draggedRow || draggedRow === row) return;
+          if (draggedRow.dataset.ptEvent !== row.dataset.ptEvent) return;
+          e.preventDefault();
+          autoScrollEditor(e.clientY);
+          clearDropIndicators(container);
+          const rect = row.getBoundingClientRect();
+          dropAfter = e.clientY > rect.top + rect.height / 2;
+          dropTarget = row;
+          row.classList.add(dropAfter ? "drop-after" : "drop-before");
+        });
+
+        row.addEventListener("drop", (e) => {
+          if (!draggedRow || !dropTarget || draggedRow === dropTarget) return;
+          if (draggedRow.dataset.ptEvent !== dropTarget.dataset.ptEvent) return;
+          e.preventDefault();
+          clearDropIndicators(container);
+          if (dropAfter) container.insertBefore(draggedRow, dropTarget.nextSibling);
+          else container.insertBefore(draggedRow, dropTarget);
+
+          const orderedIds = Array.from(container.children)
+            .map((c) => c.dataset && c.dataset.ptId)
+            .filter(Boolean);
+          const evName = draggedRow.dataset.ptEvent;
+          draggedRow.classList.remove("is-dragging");
+          draggedRow = null;
+          dropTarget = null;
+          applyCompetitionOrder(evName, orderedIds);
+        });
+
+        row.addEventListener("dragend", () => {
+          clearDropIndicators(container);
+          if (draggedRow) draggedRow.classList.remove("is-dragging");
+          draggedRow = null;
+          dropTarget = null;
+        });
+
+        // --- Mobile Touch Drag (bound to ⋮⋮ handle so normal scrolling still works) ---
+        const handle = row.querySelector(".umang-drag-handle");
+        if (handle) {
+          handle.addEventListener("touchstart", (e) => {
+            if (e.touches.length !== 1) return;
+            draggedRow = row;
+            dropTarget = null;
+            row.classList.add("is-dragging");
+          }, { passive: true });
+
+          handle.addEventListener("touchmove", (e) => {
+            if (!draggedRow || e.touches.length !== 1) return;
+            e.preventDefault();
+            const touch = e.touches[0];
+            autoScrollEditor(touch.clientY);
+            const el = document.elementFromPoint(touch.clientX, touch.clientY);
+            const overRow = el && el.closest(".umang-dnd-row");
+            clearDropIndicators(container);
+            if (overRow && overRow !== draggedRow && overRow.parentElement === container) {
+              const rect = overRow.getBoundingClientRect();
+              dropAfter = touch.clientY > rect.top + rect.height / 2;
+              dropTarget = overRow;
+              overRow.classList.add(dropAfter ? "drop-after" : "drop-before");
+            }
+          }, { passive: false });
+
+          handle.addEventListener("touchend", () => {
+            if (!draggedRow) return;
+            clearDropIndicators(container);
+            draggedRow.classList.remove("is-dragging");
+            if (dropTarget && dropTarget !== draggedRow && dropTarget.parentElement === container) {
+              if (dropAfter) container.insertBefore(draggedRow, dropTarget.nextSibling);
+              else container.insertBefore(draggedRow, dropTarget);
+              const orderedIds = Array.from(container.children)
+                .map((c) => c.dataset && c.dataset.ptId)
+                .filter(Boolean);
+              const evName = draggedRow.dataset.ptEvent;
+              draggedRow = null;
+              dropTarget = null;
+              applyCompetitionOrder(evName, orderedIds);
+            } else {
+              draggedRow = null;
+              dropTarget = null;
+            }
+          });
+        }
+      });
+    });
+  }
+
+  // Hook Admin render & preserve scroll position so the panel never jumps back to top
+  const _origDashForDnd = window.renderEditorDashboard;
+  window.renderEditorDashboard = function () {
+    const bodyBefore = document.getElementById("editor-body");
+    const savedScroll = bodyBefore ? bodyBefore.scrollTop : 0;
+    _origDashForDnd();
+    wireDragAndDrop();
+    const bodyAfter = document.getElementById("editor-body");
+    if (bodyAfter && savedScroll > 0) bodyAfter.scrollTop = savedScroll;
+  };
+})();
 </script>
 </body>
 </html>
