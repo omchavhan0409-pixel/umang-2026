@@ -6517,6 +6517,122 @@ else if (!document.getElementById("editor-modal").classList.contains("hidden")) 
     }
   };
 })();
+</script><script>
+(function () {
+  // === GAP-FREE SLOT REORDERING (MOVE UP, MOVE DOWN, ADD & DELETE) ===
+  if (window.__umangGapFreeSlotsLoaded) return;
+  window.__umangGapFreeSlotsLoaded = true;
+
+  function parseSlotNum(v) {
+    const n = parseInt(String(v || "").replace(/\D/g, ""), 10);
+    return Number.isFinite(n) && n >= 1 ? n : null;
+  }
+  function fmtSlot(n) {
+    return String(n).padStart(2, "0");
+  }
+
+  function reorderCompetitionSlots(eventName, movedId, rawSlot) {
+    if (!Array.isArray(state.data.participants) || !eventName) return;
+    const evLower = String(eventName).toLowerCase();
+    const inComp = state.data.participants.filter(
+      (p) => String(p.event || "").toLowerCase() === evLower
+    );
+    const moved = movedId ? inComp.find((p) => p.id === movedId) : null;
+    const others = inComp
+      .filter((p) => !moved || p.id !== moved.id)
+      .sort((a, b) => (parseSlotNum(a.slot) || 9999) - (parseSlotNum(b.slot) || 9999));
+
+    if (moved) {
+      const targetNum = parseSlotNum(rawSlot);
+      const insertIdx = targetNum
+        ? Math.max(0, Math.min(targetNum - 1, others.length))
+        : others.length;
+      others.splice(insertIdx, 0, moved);
+    }
+
+    others.forEach((p, idx) => {
+      p.slot = fmtSlot(idx + 1);
+    });
+  }
+
+  // 1) Admin -> Save Participant
+  const _origSaveEd = window.saveEditorParticipant;
+  if (typeof _origSaveEd === "function") {
+    window.saveEditorParticipant = function () {
+      const idEl = document.getElementById("ed-pt-id");
+      const evEl = document.getElementById("ed-pt-event");
+      const slotEl = document.getElementById("ed-pt-slot");
+      const prevIds = new Set((state.data.participants || []).map((p) => p.id));
+      const existingId = idEl ? idEl.value : "";
+      const eventName = evEl ? evEl.value : "";
+      const desiredSlot = slotEl ? slotEl.value.trim() : "";
+
+      _origSaveEd();
+
+      const saved = existingId
+        ? (state.data.participants || []).find((p) => p.id === existingId)
+        : (state.data.participants || []).find((p) => !prevIds.has(p.id));
+
+      if (saved) {
+        reorderCompetitionSlots(saved.event || eventName, saved.id, desiredSlot || saved.slot);
+        persistData();
+        renderEditorDashboard();
+        renderActiveTab();
+      }
+    };
+  }
+
+  // 2) Lineup -> Inline Edit Participant
+  const _origSaveIn = window.saveInlineParticipant;
+  if (typeof _origSaveIn === "function") {
+    window.saveInlineParticipant = function (id) {
+      const slotEl = document.getElementById("il-slot-" + id);
+      const desiredSlot = slotEl ? slotEl.value.trim() : "";
+      _origSaveIn(id);
+      const p = (state.data.participants || []).find((x) => x.id === id);
+      if (p) {
+        reorderCompetitionSlots(p.event, p.id, desiredSlot || p.slot);
+        persistData();
+        renderActiveTab();
+      }
+    };
+  }
+
+  // 3) Lineup -> Quick Add Participant
+  const _origQuickAdd = window.addLineupQuickParticipant;
+  if (typeof _origQuickAdd === "function") {
+    window.addLineupQuickParticipant = function (eventName, safeKey) {
+      const slotEl = document.getElementById("lq-slot-" + safeKey);
+      const desiredSlot = slotEl ? slotEl.value.trim() : "";
+      const prevIds = new Set((state.data.participants || []).map((p) => p.id));
+      _origQuickAdd(eventName, safeKey);
+      const added = (state.data.participants || []).find((p) => !prevIds.has(p.id));
+      if (added) {
+        reorderCompetitionSlots(eventName, added.id, desiredSlot || added.slot);
+        persistData();
+        renderActiveTab();
+      }
+    };
+  }
+
+  // 4) Delete Participant -> automatically close any gap
+  const _origDelPt = window.deleteEditorParticipant;
+  if (typeof _origDelPt === "function") {
+    window.deleteEditorParticipant = function (id) {
+      const target = (state.data.participants || []).find((p) => p.id === id);
+      const evName = target ? target.event : null;
+      _origDelPt(id);
+      if (evName) {
+        reorderCompetitionSlots(evName, null, null);
+        persistData();
+        if (!document.getElementById("editor-modal").classList.contains("hidden")) {
+          renderEditorDashboard();
+        }
+        renderActiveTab();
+      }
+    };
+  }
+})();
 </script>
 </body>
 </html>
