@@ -6925,6 +6925,494 @@ else if (!document.getElementById("editor-modal").classList.contains("hidden")) 
     if (bodyAfter && savedScroll > 0) bodyAfter.scrollTop = savedScroll;
   };
 })();
+</script><!-- UMANG 2026: Debate Format (4-Group GD + Classic Debate Knockouts, Optional Coin Toss & Optional Timer) -->
+<script>
+(function () {
+  if (window.__umangDebatePatchLoaded) return;
+  window.__umangDebatePatchLoaded = true;
+
+  const esc = (s) =>
+    typeof escHtml === "function"
+      ? escHtml(s)
+      : String(s ?? "").replace(/[&<>"']/g, (m) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[m]));
+
+  function defaultDebateBracket() {
+    const emptyGroup = () => ({ topic: "", members: ["", "", "", ""], winner: "" });
+    const emptyMatch = () => ({ motion: "", tossWinner: "", side1: "", side2: "", winner: "", status: "upcoming" });
+    return {
+      activeStage: "gd", // "gd" | "semi1" | "semi2" | "final"
+      groups: { A: emptyGroup(), B: emptyGroup(), C: emptyGroup(), D: emptyGroup() },
+      semi1: emptyMatch(), // Group A Winner vs Group C Winner
+      semi2: emptyMatch(), // Group B Winner vs Group D Winner
+      final: emptyMatch(), // Semi-Final 1 Winner vs Semi-Final 2 Winner
+    };
+  }
+
+  function ensureDebate() {
+    if (!state.data) state.data = {};
+    if (!state.data.debateBracket || !state.data.debateBracket.groups) {
+      state.data.debateBracket = defaultDebateBracket();
+    }
+    const db = state.data.debateBracket;
+    ["A", "B", "C", "D"].forEach((g) => {
+      if (!db.groups[g]) db.groups[g] = { topic: "", members: ["", "", "", ""], winner: "" };
+      if (!Array.isArray(db.groups[g].members) || db.groups[g].members.length < 4) {
+        db.groups[g].members = ["", "", "", ""].map((_, i) => (db.groups[g].members && db.groups[g].members[i]) || "");
+      }
+    });
+    ["semi1", "semi2", "final"].forEach((k) => {
+      if (!db[k]) db[k] = { motion: "", tossWinner: "", side1: "", side2: "", winner: "", status: "upcoming" };
+    });
+    return db;
+  }
+
+  function getMatchPlayers(db, key) {
+    if (key === "semi1") return [db.groups.A.winner || "", db.groups.C.winner || ""];
+    if (key === "semi2") return [db.groups.B.winner || "", db.groups.D.winner || ""];
+    return [db.semi1.winner || "", db.semi2.winner || ""];
+  }
+
+  // ── Optional 8-Minute Classic Debate Stage Timer (collapsed by default) ──
+  const timer = { open: false, seconds: 150, label: "Speaker 1 Opening (2:30)", running: false, id: null };
+  function fmtTime(sec) {
+    const m = Math.floor(sec / 60);
+    const s = sec % 60;
+    return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+  }
+  function updateTimerDisplay() {
+    const el = document.getElementById("db-timer-clock");
+    const lbl = document.getElementById("db-timer-label");
+    if (el) el.textContent = fmtTime(timer.seconds);
+    if (lbl) lbl.textContent = timer.label;
+  }
+
+  window.debateToggleTimerPanel = function () {
+    timer.open = !timer.open;
+    if (typeof renderEditorDashboard === "function") renderEditorDashboard();
+  };
+
+  window.debateTimerPreset = function (sec, label) {
+    clearInterval(timer.id);
+    timer.running = false;
+    timer.seconds = sec;
+    timer.label = label;
+    updateTimerDisplay();
+    const btn = document.getElementById("db-timer-btn");
+    if (btn) btn.textContent = "▶ Start";
+  };
+
+  window.debateTimerToggle = function () {
+    if (timer.running) {
+      clearInterval(timer.id);
+      timer.running = false;
+    } else {
+      timer.running = true;
+      timer.id = setInterval(() => {
+        if (timer.seconds > 0) {
+          timer.seconds--;
+          updateTimerDisplay();
+        } else {
+          clearInterval(timer.id);
+          timer.running = false;
+          if (typeof showToast === "function") showToast("⏱ Time's up: " + timer.label, "info");
+        }
+      }, 1000);
+    }
+    const btn = document.getElementById("db-timer-btn");
+    if (btn) btn.textContent = timer.running ? "⏸ Pause" : "▶ Start";
+  };
+
+  // ── Admin Save & Action Helpers ──
+  function saveDebate(toastMsg) {
+    if (typeof persistData === "function") persistData();
+    if (typeof renderEditorDashboard === "function") renderEditorDashboard();
+    if (typeof renderActiveTab === "function") renderActiveTab();
+    if (toastMsg && typeof showToast === "function") showToast(toastMsg, "success");
+  }
+
+  function syncMatchInputsToState(key) {
+    const db = ensureDebate();
+    const m = db[key];
+    const motionEl = document.getElementById(`db-m-motion-${key}`);
+    const tossEl = document.getElementById(`db-m-toss-${key}`);
+    const statusEl = document.getElementById(`db-m-status-${key}`);
+    const winEl = document.getElementById(`db-m-win-${key}`);
+    if (motionEl) m.motion = motionEl.value.trim();
+    if (tossEl) m.tossWinner = tossEl.value;
+    if (statusEl) m.status = statusEl.value || "upcoming";
+    if (winEl) m.winner = winEl.value;
+    return m;
+  }
+
+  window.debateSetStage = function (stage) {
+    ensureDebate().activeStage = stage;
+    saveDebate("Active debate stage updated!");
+  };
+
+  window.debateSaveGroups = function () {
+    const db = ensureDebate();
+    ["A", "B", "C", "D"].forEach((g) => {
+      const topicEl = document.getElementById(`db-g-topic-${g}`);
+      const winEl = document.getElementById(`db-g-win-${g}`);
+      db.groups[g].topic = topicEl ? topicEl.value.trim() : "";
+      db.groups[g].members = [0, 1, 2, 3].map((i) => {
+        const inp = document.getElementById(`db-g-${g}-${i}`);
+        return inp ? inp.value.trim() : "";
+      });
+      db.groups[g].winner = winEl ? winEl.value.trim() : "";
+    });
+    saveDebate("Round 1 Groups saved & synced!");
+  };
+
+  window.debateSetSide = function (key, playerNum, side) {
+    const m = syncMatchInputsToState(key);
+    if (playerNum === 1) {
+      m.side1 = side;
+      m.side2 = side === "For" ? "Against" : "For";
+    } else {
+      m.side2 = side;
+      m.side1 = side === "For" ? "Against" : "For";
+    }
+    saveDebate("For / Against sides updated!");
+  };
+
+  window.debateSaveMatch = function (key) {
+    syncMatchInputsToState(key);
+    saveDebate("Debate match updated & synced!");
+  };
+
+  window.debateFlipCoin = function (key) {
+    const db = ensureDebate();
+    const [p1, p2] = getMatchPlayers(db, key);
+    if (!p1 || !p2) {
+      if (typeof showToast === "function") showToast("Select both qualifiers first to run the coin toss.", "error");
+      return;
+    }
+    const m = syncMatchInputsToState(key);
+    m.tossWinner = Math.random() < 0.5 ? p1 : p2;
+    saveDebate(`🪙 Toss won by ${m.tossWinner}! Tap For or Against.`);
+  };
+
+  // ── Admin Tab Renderer ──
+  function renderEditorDebate() {
+    const db = ensureDebate();
+    const stages = [
+      { id: "gd", label: "Round 1: Group Discussions" },
+      { id: "semi1", label: "Semi-Final 1 (A vs C)" },
+      { id: "semi2", label: "Semi-Final 2 (B vs D)" },
+      { id: "final", label: "Grand Final" },
+    ];
+
+    const groupsHtml = ["A", "B", "C", "D"]
+      .map((g) => {
+        const grp = db.groups[g];
+        const filled = grp.members.filter(Boolean);
+        return `
+        <div class="p-3.5 rounded-2xl surface-elevated space-y-2 border border-[var(--border-subtle)]">
+          <div class="flex items-center justify-between">
+            <span class="text-xs font-black text-violet-500 uppercase">Group ${g} (GD)</span>
+            <span class="text-[10px] font-bold text-muted">${filled.length}/4 added</span>
+          </div>
+          <input id="db-g-topic-${g}" type="text" value="${esc(grp.topic)}" placeholder="GD Topic (optional)"
+            class="w-full px-2.5 py-1.5 rounded-lg surface-card text-xs" />
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+            ${[0, 1, 2, 3]
+              .map(
+                (i) => `
+              <input id="db-g-${g}-${i}" type="text" value="${esc(grp.members[i] || "")}" placeholder="Participant ${i + 1}"
+                class="px-2.5 py-1.5 rounded-lg surface-card text-xs font-semibold" />`
+              )
+              .join("")}
+          </div>
+          <div class="pt-1">
+            <label class="text-[10px] font-bold uppercase text-muted block mb-1">🏆 Group ${g} Winner (Advances to Semi-Final)</label>
+            <select id="db-g-win-${g}" class="w-full px-2.5 py-1.5 rounded-lg surface-card text-xs font-bold">
+              <option value="">-- Select Group ${g} Winner --</option>
+              ${filled.map((n) => `<option value="${esc(n)}" ${grp.winner === n ? "selected" : ""}>${esc(n)}</option>`).join("")}
+            </select>
+          </div>
+        </div>`;
+      })
+      .join("");
+
+    const matchMeta = [
+      { key: "semi1", title: "Semi-Final 1 — Classic Debate", sub: "Group A Winner vs Group C Winner" },
+      { key: "semi2", title: "Semi-Final 2 — Classic Debate", sub: "Group B Winner vs Group D Winner" },
+      { key: "final", title: "Grand Final — Classic Debate", sub: "Semi-Final 1 Winner vs Semi-Final 2 Winner" },
+    ];
+
+    const matchesHtml = matchMeta
+      .map(({ key, title, sub }) => {
+        const m = db[key];
+        const [p1, p2] = getMatchPlayers(db, key);
+        const p1Label = p1 || "TBD";
+        const p2Label = p2 || "TBD";
+        const s1 = m.side1 || "";
+        const s2 = m.side2 || (s1 === "For" ? "Against" : s1 === "Against" ? "For" : "");
+        return `
+        <div class="p-3.5 rounded-2xl surface-elevated space-y-2.5 border border-[var(--border-subtle)]">
+          <div class="flex items-center justify-between gap-2 flex-wrap">
+            <div>
+              <h4 class="text-xs font-black text-amber-500">${title}</h4>
+              <p class="text-[11px] text-muted">${sub}</p>
+            </div>
+            <button type="button" onclick="debateFlipCoin('${key}')"
+              class="px-2.5 py-1 rounded-lg bg-amber-500/15 text-amber-500 text-[11px] font-bold hover:bg-amber-500/25">
+              🪙 Coin Toss (Optional)
+            </button>
+          </div>
+
+          <!-- Direct For / Against selector per debater -->
+          <div class="grid grid-cols-2 gap-2 text-center">
+            <div class="p-2.5 rounded-xl surface-card space-y-1.5">
+              <p class="text-xs font-extrabold truncate">${esc(p1Label)}</p>
+              <div class="grid grid-cols-2 gap-1">
+                <button type="button" onclick="debateSetSide('${key}', 1, 'For')"
+                  class="py-1 rounded-lg text-[10px] font-extrabold transition ${
+                    s1 === "For" ? "bg-emerald-600 text-white" : "surface-elevated text-muted hover:text-emerald-500"
+                  }">FOR</button>
+                <button type="button" onclick="debateSetSide('${key}', 1, 'Against')"
+                  class="py-1 rounded-lg text-[10px] font-extrabold transition ${
+                    s1 === "Against" ? "bg-rose-600 text-white" : "surface-elevated text-muted hover:text-rose-500"
+                  }">AGAINST</button>
+              </div>
+            </div>
+            <div class="p-2.5 rounded-xl surface-card space-y-1.5">
+              <p class="text-xs font-extrabold truncate">${esc(p2Label)}</p>
+              <div class="grid grid-cols-2 gap-1">
+                <button type="button" onclick="debateSetSide('${key}', 2, 'For')"
+                  class="py-1 rounded-lg text-[10px] font-extrabold transition ${
+                    s2 === "For" ? "bg-emerald-600 text-white" : "surface-elevated text-muted hover:text-emerald-500"
+                  }">FOR</button>
+                <button type="button" onclick="debateSetSide('${key}', 2, 'Against')"
+                  class="py-1 rounded-lg text-[10px] font-extrabold transition ${
+                    s2 === "Against" ? "bg-rose-600 text-white" : "surface-elevated text-muted hover:text-rose-500"
+                  }">AGAINST</button>
+              </div>
+            </div>
+          </div>
+
+          <input id="db-m-motion-${key}" type="text" value="${esc(m.motion)}" placeholder="Debate Motion / Topic"
+            class="w-full px-2.5 py-1.5 rounded-lg surface-card text-xs" />
+
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+            <select id="db-m-toss-${key}" class="px-2 py-1.5 rounded-lg surface-card text-xs">
+              <option value="">Toss Winner (Optional)</option>
+              ${p1 ? `<option value="${esc(p1)}" ${m.tossWinner === p1 ? "selected" : ""}>🪙 ${esc(p1)}</option>` : ""}
+              ${p2 ? `<option value="${esc(p2)}" ${m.tossWinner === p2 ? "selected" : ""}>🪙 ${esc(p2)}</option>` : ""}
+            </select>
+            <select id="db-m-status-${key}" class="px-2 py-1.5 rounded-lg surface-card text-xs">
+              <option value="upcoming" ${m.status === "upcoming" ? "selected" : ""}>Upcoming</option>
+              <option value="live" ${m.status === "live" ? "selected" : ""}>Live on Stage</option>
+              <option value="done" ${m.status === "done" ? "selected" : ""}>Completed</option>
+            </select>
+            <select id="db-m-win-${key}" class="px-2 py-1.5 rounded-lg surface-card text-xs font-bold">
+              <option value="">Match Winner</option>
+              ${p1 ? `<option value="${esc(p1)}" ${m.winner === p1 ? "selected" : ""}>🏆 ${esc(p1)}</option>` : ""}
+              ${p2 ? `<option value="${esc(p2)}" ${m.winner === p2 ? "selected" : ""}>🏆 ${esc(p2)}</option>` : ""}
+            </select>
+          </div>
+          <button type="button" onclick="debateSaveMatch('${key}')"
+            class="w-full py-1.5 rounded-xl bg-violet-600 text-white text-xs font-bold hover:bg-violet-500">
+            Save ${title.split("—")[0].trim()}
+          </button>
+        </div>`;
+      })
+      .join("");
+
+    const timerBoxHtml = timer.open
+      ? `
+        <div class="p-3.5 rounded-2xl surface-elevated space-y-2 border border-amber-500/30">
+          <div class="flex items-center justify-between">
+            <div>
+              <p class="text-[11px] font-extrabold uppercase text-amber-500">Classic Debate Timer (8 Min Total)</p>
+              <p id="db-timer-label" class="text-[11px] text-muted">${esc(timer.label)}</p>
+            </div>
+            <span id="db-timer-clock" class="text-2xl font-black font-mono text-amber-500">${fmtTime(timer.seconds)}</span>
+          </div>
+          <div class="flex flex-wrap gap-1.5">
+            <button type="button" onclick="debateTimerPreset(150, 'Speaker 1 Opening (2:30)')" class="px-2 py-1 rounded-lg surface-card text-[10px] font-bold">Spk 1 (2:30)</button>
+            <button type="button" onclick="debateTimerPreset(150, 'Speaker 2 Opening (2:30)')" class="px-2 py-1 rounded-lg surface-card text-[10px] font-bold">Spk 2 (2:30)</button>
+            <button type="button" onclick="debateTimerPreset(180, 'Civil Counter-Arguments (3:00)')" class="px-2 py-1 rounded-lg surface-card text-[10px] font-bold">Counters (3:00)</button>
+            <button type="button" onclick="debateTimerPreset(480, 'Full Debate (8:00)')" class="px-2 py-1 rounded-lg surface-card text-[10px] font-bold">Full (8:00)</button>
+            <button id="db-timer-btn" type="button" onclick="debateTimerToggle()" class="ml-auto px-3 py-1 rounded-lg bg-emerald-600 text-white text-[11px] font-bold">${timer.running ? "⏸ Pause" : "▶ Start"}</button>
+          </div>
+        </div>`
+      : "";
+
+    return `
+      <div class="space-y-4">
+        <!-- Active Stage + Optional Timer Toggle -->
+        <div class="p-3.5 rounded-2xl surface-elevated space-y-2.5 border border-[var(--border-subtle)]">
+          <div class="flex items-center justify-between gap-2 flex-wrap">
+            <p class="text-[11px] font-extrabold uppercase text-muted">Active Public Stage</p>
+            <button type="button" onclick="debateToggleTimerPanel()"
+              class="px-2.5 py-1 rounded-lg text-[11px] font-bold transition ${
+                timer.open || timer.running ? "bg-amber-500/20 text-amber-500" : "surface-card text-muted hover:text-current"
+              }">
+              ⏱ Stage Timer (Optional) ${timer.running ? "• " + fmtTime(timer.seconds) : timer.open ? "▴" : "▾"}
+            </button>
+          </div>
+          <div class="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+            ${stages
+              .map(
+                (st) => `
+              <button type="button" onclick="debateSetStage('${st.id}')"
+                class="px-2.5 py-2 rounded-xl text-[11px] font-bold transition ${
+                  db.activeStage === st.id ? "bg-violet-600 text-white" : "surface-card text-muted hover:text-current"
+                }">${st.label}</button>`
+              )
+              .join("")}
+          </div>
+        </div>
+        ${timerBoxHtml}
+
+        <!-- Round 1: 4 Groups -->
+        <div class="space-y-2">
+          <div class="flex items-center justify-between">
+            <h3 class="text-xs font-black uppercase tracking-wider text-violet-500">Round 1 — Group Discussions (4 Groups × 4)</h3>
+            <button type="button" onclick="debateSaveGroups()" class="px-3 py-1.5 rounded-xl bg-emerald-600 text-white text-xs font-bold hover:bg-emerald-500">Save All Groups</button>
+          </div>
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-3">${groupsHtml}</div>
+        </div>
+
+        <!-- Knockouts -->
+        <div class="space-y-2">
+          <h3 class="text-xs font-black uppercase tracking-wider text-amber-500">Knockouts — Classic 1v1 Debates (8 Min)</h3>
+          <div class="space-y-3">${matchesHtml}</div>
+        </div>
+      </div>`;
+  }
+
+  // ── Public Debate Bracket Renderer (injected into Debate card in Lineup tab) ──
+  function renderPublicDebateWidget() {
+    const card = document.getElementById("lineup-card-ln-debate");
+    if (!card) return;
+    const old = document.getElementById("umang-debate-public-box");
+    if (old) old.remove();
+
+    const db = ensureDebate();
+    const stageLabels = {
+      gd: "Round 1: Group Discussions",
+      semi1: "Semi-Final 1 (Live Format)",
+      semi2: "Semi-Final 2 (Live Format)",
+      final: "Grand Final",
+    };
+
+    const groupCards = ["A", "B", "C", "D"]
+      .map((g) => {
+        const grp = db.groups[g];
+        const filled = grp.members.filter(Boolean);
+        return `
+        <div class="p-2.5 rounded-2xl surface-elevated space-y-1.5">
+          <div class="flex items-center justify-between">
+            <span class="text-[11px] font-black text-violet-500">Group ${g}</span>
+            ${grp.winner ? `<span class="text-[9px] font-extrabold px-1.5 py-0.5 rounded bg-amber-400 text-black">🏆 ${esc(grp.winner)}</span>` : ""}
+          </div>
+          ${grp.topic ? `<p class="text-[10px] text-muted italic">${esc(grp.topic)}</p>` : ""}
+          ${
+            filled.length
+              ? `<ul class="space-y-0.5 text-[11px]">${filled
+                  .map((n) => `<li class="${grp.winner === n ? "font-extrabold text-amber-500" : ""}">• ${esc(n)}</li>`)
+                  .join("")}</ul>`
+              : `<p class="text-[10px] text-muted">4 slots — lineup TBA</p>`
+          }
+        </div>`;
+      })
+      .join("");
+
+    const renderMatchCard = (key, title, pairText) => {
+      const m = db[key];
+      const [p1, p2] = getMatchPlayers(db, key);
+      const s1 = m.side1 || "";
+      const s2 = m.side2 || (s1 === "For" ? "Against" : s1 === "Against" ? "For" : "");
+      return `
+      <div class="p-2.5 rounded-2xl surface-elevated space-y-1.5 border ${m.status === "live" ? "border-rose-500/60" : "border-transparent"}">
+        <div class="flex items-center justify-between gap-1">
+          <span class="text-[11px] font-black text-amber-500">${title}</span>
+          ${m.status === "live" ? `<span class="text-[9px] font-extrabold px-1.5 py-0.5 rounded bg-rose-500 text-white">LIVE</span>` : `<span class="text-[9px] text-muted">${pairText}</span>`}
+        </div>
+        ${m.motion ? `<p class="text-[10px] font-semibold">Motion: "${esc(m.motion)}"</p>` : ""}
+        <div class="grid grid-cols-2 gap-1.5 text-[11px]">
+          <div class="p-1.5 rounded-xl surface-card">
+            <p class="font-bold truncate">${esc(p1 || "TBD")}</p>
+            ${s1 ? `<span class="text-[9px] font-extrabold ${s1 === "For" ? "text-emerald-500" : "text-rose-500"}">${s1.toUpperCase()}</span>` : ""}
+          </div>
+          <div class="p-1.5 rounded-xl surface-card">
+            <p class="font-bold truncate">${esc(p2 || "TBD")}</p>
+            ${s2 ? `<span class="text-[9px] font-extrabold ${s2 === "For" ? "text-emerald-500" : "text-rose-500"}">${s2.toUpperCase()}</span>` : ""}
+          </div>
+        </div>
+        ${m.tossWinner ? `<p class="text-[10px] text-muted">🪙 Toss won by <strong>${esc(m.tossWinner)}</strong></p>` : ""}
+        ${m.winner ? `<p class="text-[10px] font-extrabold text-amber-500">🏆 Winner: ${esc(m.winner)}</p>` : ""}
+      </div>`;
+    };
+
+    const wrap = document.createElement("div");
+    wrap.id = "umang-debate-public-box";
+    wrap.className = "px-4 sm:px-5 pb-4 pt-3 border-t border-[var(--border-subtle)] space-y-3";
+    wrap.innerHTML = `
+      <div class="flex items-center justify-between gap-2 flex-wrap">
+        <span class="text-xs font-black text-violet-500">⚖️ Tournament Format & Live Bracket</span>
+        <span class="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-violet-500/15 text-violet-500">${stageLabels[db.activeStage] || "Round 1"}</span>
+      </div>
+      <div class="grid grid-cols-2 gap-2">${groupCards}</div>
+      <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+        ${renderMatchCard("semi1", "Semi-Final 1", "Group A vs C")}
+        ${renderMatchCard("semi2", "Semi-Final 2", "Group B vs D")}
+        ${renderMatchCard("final", "Grand Final", "SF1 vs SF2")}
+      </div>
+      <div class="p-3 rounded-2xl bg-amber-500/10 border border-amber-500/25 text-[11px] space-y-1">
+        <p class="font-extrabold text-amber-600 dark:text-amber-400">Official Classic Debate Rules (Semi-Finals & Final)</p>
+        <p class="text-muted">• <strong>Coin Toss on Podium:</strong> Toss winner chooses <em>For</em> or <em>Against</em> the motion.</p>
+        <p class="text-muted">• <strong>8-Minute Limit:</strong> 2.5 min (150s) per speaker for opening script + final 3 min for civil counter-arguments.</p>
+        <p class="text-muted">• <strong>Marking:</strong> Same as GD criteria, plus weightage for counter-points.</p>
+        <p class="text-muted">• <strong>Language (EN / HI / MR):</strong> Stick to one language (short quotes allowed; mixing languages leads to immediate disqualification).</p>
+      </div>`;
+    card.appendChild(wrap);
+  }
+
+  // ── Hook into Admin Dashboard & Public Lineup Tab ──
+  const origEditor = window.renderEditorDashboard;
+  if (typeof origEditor === "function") {
+    window.renderEditorDashboard = function () {
+      origEditor.apply(this, arguments);
+      const tabBar = document.getElementById("editor-tabs");
+      if (tabBar && !tabBar.querySelector('[data-debate-tab="1"]')) {
+        const isDebate = state.editorTab === "debate";
+        if (isDebate) {
+          tabBar.querySelectorAll("button").forEach((b) => {
+            b.className = "px-3.5 py-2 rounded-xl text-xs font-bold whitespace-nowrap flex items-center gap-1.5 transition surface-elevated text-muted hover:text-current";
+          });
+        }
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.dataset.debateTab = "1";
+        btn.onclick = () => setEditorTab("debate");
+        btn.className = `px-3.5 py-2 rounded-xl text-xs font-bold whitespace-nowrap flex items-center gap-1.5 transition ${
+          isDebate ? "bg-violet-600 text-white shadow-md" : "surface-elevated text-muted hover:text-current"
+        }`;
+        btn.innerHTML = `<i data-lucide="scale" class="w-3.5 h-3.5"></i><span>Debate</span>`;
+        tabBar.appendChild(btn);
+      }
+      if (state.editorTab === "debate") {
+        const body = document.getElementById("editor-body");
+        if (body) body.innerHTML = renderEditorDebate();
+      }
+      if (window.lucide) lucide.createIcons();
+    };
+  }
+
+  const origRenderActive = window.renderActiveTab;
+  if (typeof origRenderActive === "function") {
+    window.renderActiveTab = function () {
+      origRenderActive.apply(this, arguments);
+      renderPublicDebateWidget();
+    };
+  }
+
+  renderPublicDebateWidget();
+})();
 </script>
 </body>
 </html>
