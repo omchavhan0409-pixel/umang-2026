@@ -7753,7 +7753,193 @@ else if (!document.getElementById("editor-modal").classList.contains("hidden")) 
     scheduleInstallPopup();
   }
 })();
-</script>
+</script><!-- UMANG 2026 — ADMIN & PUBLIC TAB INTERLINKING PATCH -->
+<script>
+(function () {
+  "use strict";
+  if (window.__umangInterlinkLoaded) return;
+  window.__umangInterlinkLoaded = true;
 
+  function matchCompetitionName(ev) {
+    if (!ev) return "";
+    const lineup = (state.data && state.data.lineup) || [];
+    const cat = String(ev.category || "").toLowerCase();
+    const name = String(ev.name || "").toLowerCase();
+    const hit = lineup.find(
+      (l) => l.name.toLowerCase() === cat || name.includes(l.name.toLowerCase()) || cat.includes(l.name.toLowerCase())
+    );
+    return hit ? hit.name : (ev.category || "");
+  }
+
+  window.adminJumpToParticipants = function (compName) {
+    setEditorTab("participants");
+    if (compName && typeof window.setAdminPtFilter === "function") {
+      window.setAdminPtFilter(compName);
+    }
+  };
+
+  window.adminJumpToSchedule = function () {
+    setEditorTab("schedule");
+  };
+
+  window.adminJumpToWinners = function (compName) {
+    setEditorTab("winners");
+    setTimeout(() => {
+      const sel = document.getElementById("ed-win-event");
+      if (sel && compName) {
+        const opt = Array.from(sel.options).find((o) => o.value.toLowerCase() === compName.toLowerCase());
+        if (opt) sel.value = opt.value;
+      }
+    }, 30);
+  };
+
+  window.adminJumpToLedFor = function (compName) {
+    if (compName) state.ledCompetition = compName;
+    if (typeof openLedScreen === "function") openLedScreen();
+  };
+
+  // 1-tap "Next On Stage" button — promotes Up Next -> On Stage & auto-sets the next slot to Up Next
+  window.advanceNextPerformer = function () {
+    const all = (state.data && state.data.participants) || [];
+    const curOnStage = all.find((p) => p.status === "on_stage");
+    const curUpNext = all.find((p) => p.status === "up_next");
+    if (curUpNext) {
+      window.setParticipantStatus(curUpNext.id, "on_stage");
+      return;
+    }
+    if (curOnStage) {
+      const compList = all
+        .filter((p) => (p.event || "").toLowerCase() === (curOnStage.event || "").toLowerCase())
+        .sort((a, b) => String(a.slot || "999").localeCompare(String(b.slot || "999"), undefined, { numeric: true }));
+      const idx = compList.findIndex((p) => p.id === curOnStage.id);
+      const next = compList.slice(idx + 1).find((p) => p.status !== "done");
+      if (next) {
+        window.setParticipantStatus(next.id, "on_stage");
+        return;
+      }
+    }
+    showToast("No Up Next / Waiting performer found in queue.", "info");
+  };
+
+  // Marking a Schedule event Concluded automatically marks remaining On Stage / Up Next in that competition as Done
+  const _prevSetEventStatus = window.setEventStatus;
+  if (typeof _prevSetEventStatus === "function") {
+    window.setEventStatus = function (eventId, status) {
+      const ev = (state.data.events || []).find((e) => e.id === eventId);
+      if (ev && status === "concluded") {
+        const comp = matchCompetitionName(ev).toLowerCase();
+        if (comp) {
+          (state.data.participants || []).forEach((p) => {
+            if ((p.event || "").toLowerCase() === comp && (p.status === "on_stage" || p.status === "up_next")) {
+              p.status = "done";
+            }
+          });
+        }
+      }
+      _prevSetEventStatus(eventId, status);
+    };
+  }
+
+  // Inject interlink bars & 1-tap jump buttons into Admin (Live, Schedule, Participants)
+  const _prevRenderEditor = window.renderEditorDashboard;
+  window.renderEditorDashboard = function () {
+    if (typeof _prevRenderEditor === "function") _prevRenderEditor();
+    const body = document.getElementById("editor-body");
+    if (!body) return;
+
+    // A. Admin -> Live Controls: Linked Stage Control + 1-tap Next On Stage
+    if (state.editorTab === "live" && !body.querySelector("#umang-admin-interlink-bar")) {
+      const all = (state.data && state.data.participants) || [];
+      const onStage = all.find((p) => p.status === "on_stage");
+      const upNext = all.find((p) => p.status === "up_next");
+      const liveEv = (state.data.events || []).find((e) => e.status === "live");
+      const activeComp = (onStage && onStage.event) || (liveEv && matchCompetitionName(liveEv)) || "";
+
+      const bar = document.createElement("div");
+      bar.id = "umang-admin-interlink-bar";
+      bar.className = "p-3 rounded-2xl surface-card border border-violet-500/35 space-y-2 mb-3";
+      bar.innerHTML = `
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="min-w-0">
+            <p class="text-[10px] font-extrabold uppercase tracking-wider text-violet-400">⚡ Linked Stage Control</p>
+            <p class="text-xs font-bold truncate">
+              ${onStage ? `🎤 On Stage: ${escHtml(onStage.name)} (#${escHtml(onStage.slot)})` : "No performer On Stage"}
+              ${upNext ? ` <span class="text-amber-400">• Next: ${escHtml(upNext.name)}</span>` : ""}
+            </p>
+          </div>
+          <button type="button" onclick="window.advanceNextPerformer()"
+            class="px-3 py-1.5 rounded-xl bg-rose-500 hover:bg-rose-400 text-white text-[11px] font-extrabold shrink-0">
+            ⏭ Next On Stage
+          </button>
+        </div>
+        <div class="flex flex-wrap gap-1.5">
+          <button type="button" onclick="window.adminJumpToParticipants('${escHtml(activeComp).replace(/'/g, "\\'")}')" class="px-2.5 py-1 rounded-lg surface-elevated text-[11px] font-bold hover:text-violet-400">👥 Queue${activeComp ? ": " + escHtml(activeComp) : ""}</button>
+          <button type="button" onclick="window.adminJumpToSchedule()" class="px-2.5 py-1 rounded-lg surface-elevated text-[11px] font-bold hover:text-violet-400">📅 Schedule</button>
+          <button type="button" onclick="window.adminJumpToWinners('${escHtml(activeComp).replace(/'/g, "\\'")}')" class="px-2.5 py-1 rounded-lg surface-elevated text-[11px] font-bold hover:text-amber-400">🏆 Winners</button>
+          <button type="button" onclick="window.adminJumpToLedFor('${escHtml(activeComp).replace(/'/g, "\\'")}')" class="px-2.5 py-1 rounded-lg surface-elevated text-[11px] font-bold hover:text-rose-400">📺 LED Screen</button>
+        </div>`;
+      body.insertBefore(bar, body.firstChild);
+    }
+
+    // B. Admin -> Schedule: 1-tap 👥 Queue jump on every event
+    if (state.editorTab === "schedule") {
+      (state.data.events || []).forEach((ev) => {
+        const comp = matchCompetitionName(ev);
+        if (!comp) return;
+        const editBtn = body.querySelector(`button[onclick="editEditorEvent('${ev.id}')"]`);
+        if (editBtn && editBtn.parentElement && !editBtn.parentElement.querySelector(".umang-sched-jump")) {
+          const jump = document.createElement("button");
+          jump.type = "button";
+          jump.className = "umang-sched-jump px-2 py-1 rounded-lg surface-elevated text-[10px] font-bold text-violet-400 hover:bg-violet-500/15";
+          jump.textContent = "👥 Queue";
+          jump.onclick = () => window.adminJumpToParticipants(comp);
+          editBtn.parentElement.appendChild(jump);
+        }
+      });
+    }
+
+    // C. Admin -> Participants: Quick Jump strip (Live / Schedule / Winners / LED)
+    if (state.editorTab === "participants" && !body.querySelector("#umang-pt-interlink")) {
+      const firstChild = body.firstElementChild;
+      if (firstChild) {
+        const activeComp = (body.querySelector("button.bg-violet-600")?.textContent || "").replace(/\s*\(\d+\)\s*$/, "").trim();
+        const compArg = activeComp && activeComp !== "All" ? activeComp : "";
+        const strip = document.createElement("div");
+        strip.id = "umang-pt-interlink";
+        strip.className = "flex flex-wrap items-center gap-1.5 text-[10px]";
+        strip.innerHTML = `
+          <span class="font-bold text-muted uppercase tracking-wider">Jump:</span>
+          <button type="button" onclick="setEditorTab('live')" class="px-2 py-1 rounded-lg surface-card font-bold hover:text-rose-400">📡 Live</button>
+          <button type="button" onclick="window.adminJumpToSchedule()" class="px-2 py-1 rounded-lg surface-card font-bold hover:text-violet-400">📅 Schedule</button>
+          <button type="button" onclick="window.adminJumpToWinners('${escHtml(compArg).replace(/'/g, "\\'")}')" class="px-2 py-1 rounded-lg surface-card font-bold hover:text-amber-400">🏆 Winners</button>
+          <button type="button" onclick="window.adminJumpToLedFor('${escHtml(compArg).replace(/'/g, "\\'")}')" class="px-2 py-1 rounded-lg surface-card font-bold hover:text-pink-400">📺 LED</button>`;
+        firstChild.insertBefore(strip, firstChild.firstChild);
+      }
+    }
+  };
+
+  // Public Live tab -> 1-tap button on Now Live banner to open that competition in Lineup
+  const _prevRenderActive = window.renderActiveTab;
+  window.renderActiveTab = function () {
+    if (typeof _prevRenderActive === "function") _prevRenderActive();
+    if (state.activeTab === "live") {
+      const main = document.getElementById("main-content");
+      const nowLiveEv = state.data && state.data.nowLive && state.data.nowLive.event;
+      if (main && nowLiveEv) {
+        const matched = (state.data.lineup || []).find((l) => nowLiveEv.toLowerCase().includes(l.name.toLowerCase()));
+        const liveCard = main.querySelector(".live-dot")?.closest("section, div.rounded-3xl");
+        if (matched && liveCard && !liveCard.querySelector(".umang-live-jump-btn")) {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "umang-live-jump-btn mt-2 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/15 hover:bg-white/25 text-white text-[11px] font-bold transition";
+          btn.textContent = `View ${matched.name} Lineup →`;
+          btn.onclick = () => jumpToLineupCompetition(matched.name);
+          liveCard.appendChild(btn);
+        }
+      }
+    }
+  };
+})();
+</script>
 </body>
 </html>
